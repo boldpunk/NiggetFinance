@@ -42,13 +42,17 @@ class FakeSession(BaseSession):
     async def make_request(self, bot, method, timeout=None) -> Any:  # noqa: ANN001
         self.calls.append(method)
         name = type(method).__name__
+        if name == "GetFile":
+            from aiogram.types import File
+
+            return File(file_id=method.file_id, file_unique_id="u", file_size=4, file_path="voice/file.oga")
         if name in ("SendMessage", "EditMessageText", "SendDocument", "SendPhoto"):
             return Message(message_id=next(_ids), date=datetime.now(), chat=Chat(id=method.chat_id or 1, type="private"),
-                           text=getattr(method, "text", None) or getattr(method, "caption", None))
+                           text=getattr(method, "text", None) or getattr(method, "caption", None)).as_(bot)
         return True
 
-    async def stream_content(self, *a, **k):  # pragma: no cover
-        yield b""
+    async def stream_content(self, *a, **k):
+        yield b"OggS"
 
     async def close(self) -> None:
         pass
@@ -95,6 +99,13 @@ class Harness:
 
     async def send(self, text: str) -> None:
         msg = Message(message_id=next(_ids), date=datetime.now(), chat=self.chat, from_user=self.user, text=text)
+        await self.dp.feed_update(self.bot, Update(update_id=next(_ids), message=msg))
+
+    async def send_voice(self) -> None:
+        from aiogram.types import Voice
+
+        msg = Message(message_id=next(_ids), date=datetime.now(), chat=self.chat, from_user=self.user,
+                      voice=Voice(file_id="v1", file_unique_id="v1u", duration=3))
         await self.dp.feed_update(self.bot, Update(update_id=next(_ids), message=msg))
 
     async def press(self, data: str) -> None:
@@ -311,3 +322,34 @@ async def test_multiline_message_with_uzbek(bot_env, session, accounts):
     await admin.press(f"dall:{mid}")
     async with db_session.session_scope() as s:
         assert len((await s.scalars(select(Transaction))).unique().all()) == 4
+
+
+async def test_voice_message(bot_env, session, accounts, monkeypatch):
+    from nigget_finance.services import stt
+
+    heard = {}
+
+    async def fake_transcribe(audio, filename="voice.ogg", prompt=""):
+        heard["audio"], heard["prompt"] = audio, prompt
+        return "Аброр акага беш юз доллар ойлик бердим"
+
+    monkeypatch.setattr(stt, "transcribe", fake_transcribe)
+    admin = Harness(1)
+    await admin.send_voice()
+    assert heard["audio"] == b"OggS" and "цифрами" in heard["prompt"]
+    texts = admin.texts()
+    assert any("Распознано" in t and "ойлик бердим" in t for t in texts)
+    card = admin.last_text()
+    assert "Зарплата" in card and "Аброр ака" in card and "500 $" in card
+    await admin.click("⚠️ Подтвердить")  # касса пуста — предупреждение о минусе
+    async with db_session.session_scope() as s:
+        tx = await s.scalar(select(Transaction))
+        assert tx.employee.name == "Аброр ака" and tx.items[0].amount == Decimal("500.00")
+
+    # без ключа — понятное сообщение
+    async def no_key(*a, **k):
+        raise stt.STTNotConfigured("нет ключа")
+
+    monkeypatch.setattr(stt, "transcribe", no_key)
+    await admin.send_voice()
+    assert "OPENAI_API_KEY" in admin.last_text()

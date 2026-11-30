@@ -17,6 +17,9 @@ class Settings(BaseSettings):
     admin_ids: Annotated[list[int], NoDecode] = Field(default_factory=list)
     tz: str = "Asia/Tashkent"
     backup_dir: str = "backups"
+    # Распознавание голосовых (OpenAI). Ключ можно не задавать, если его подставляет прокси окружения.
+    openai_api_key: str = ""
+    stt_model: str = "gpt-4o-transcribe"
 
     @field_validator("admin_ids", mode="before")
     @classmethod

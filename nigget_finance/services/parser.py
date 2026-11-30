@@ -11,6 +11,7 @@ from decimal import Decimal
 
 from ..money import q, to_decimal
 from .draft import CounterpartyMatch, DraftAmount, TxDraft
+from .numwords import words_to_numbers
 
 # ----------------------------------------------------------------- справочник
 
@@ -123,13 +124,20 @@ NOTE_WORDS = {
     "аванс", "аванса", "авансом", "предоплата", "предоплату", "доплата", "доплату", "остаток", "долг", "долга",
     "бонус", "премия", "премию", "часть", "расчет", "расчёт", "полный", "полностью", "окончательный",
     "окончательно", "оплата", "оплату", "за", "штраф", "кредит", "займ", "заем", "заём", "аванс-",
-    "тўлов", "тулов", "tolov", "to'lov", "ойлик", "oylik", "пули", "пулы",
+    "тўлов", "тулов", "tolov", "to'lov", "пули", "пулы",
 }
 STOP_WORDS = {
     "на", "от", "для", "по", "в", "во", "и", "с", "со", "к", "ко", "из", "у", "о", "об", "это", "то", "+", "-",
     "=", "ака", "опа", "брат", "акага", "касса", "кассы", "кассу", "кассе", "в кассу",
 }
 # «ака», «опа» — уважительные обращения; входят в имя, если стоят после имени
+# Встроенные ключевые слова групп (дополняют keywords из справочника категорий)
+BUILTIN_KEYWORDS: dict[str, tuple[str, ...]] = {
+    "salary": ("зарплата", "зарплату", "зп", "ойлик", "ойлиги", "ойлигини", "oylik", "oyligi", "маош", "maosh",
+               "иш хаки", "иш ҳақи", "ish haqi"),
+    "assembler": ("сборщик", "сборщику", "сборка", "йиғувчи", "йигувчи", "yig'uvchi", "монтаж", "установка"),
+}
+HONORIFIC_DATIVE = {"акага": "ака", "опага": "опа", "akaga": "aka", "opaga": "opa", "акамга": "ака", "опамга": "опа"}
 NAME_SUFFIXES = {"ака", "aka", "опа", "opa", "акa", "aka'", "брат"}
 OBJECT_MARKERS = {"заказ", "заказа", "заказу", "объект", "обьект", "объекта", "обьекта", "№", "#", "дом", "квартира"}
 
@@ -277,7 +285,7 @@ def parse_message(
     if forced_category_id:
         draft.category_id = forced_category_id
 
-    stripped = text.strip()
+    stripped = words_to_numbers(text.strip())
     if stripped.startswith("+") and not forced_type:
         draft.type = "income"
         stripped = stripped[1:]
@@ -383,7 +391,7 @@ def parse_message(
             continue
         if draft.type == "expense" and c.group == "income":
             continue
-        for kw in c.keywords:
+        for kw in [*c.keywords, *BUILTIN_KEYWORDS.get(c.group, ())]:
             spans = _match_phrase(tokens, kw, allow_suffix=len(norm(kw)) >= 5)
             if spans:
                 cat_hits.append(c)
@@ -462,6 +470,8 @@ def parse_message(
     for t in main_left:
         if t.norm in NOTE_WORDS:
             note_words.append(t.text)
+        elif t.norm in HONORIFIC_DATIVE and name_words:
+            name_words.append(HONORIFIC_DATIVE[t.norm])  # «Аброр акага» → «Аброр ака»
         elif t.norm in STOP_WORDS and not (name_words and t.norm in NAME_SUFFIXES):
             continue
         elif re.fullmatch(r"\d+([.,]\d+)?", t.norm):

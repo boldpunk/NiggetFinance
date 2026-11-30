@@ -108,3 +108,26 @@ def test_split_operations():
         "+100$", "+6000$ (Avaz Pro)", "-800$ Убайга бердим"]
     assert split_operations("500$ Охун\nаванс за ноябрь") == ["500$ Охун аванс за ноябрь"]
     assert split_operations("500$ Охун") == ["500$ Охун"]
+
+
+async def test_spoken_uzbek_and_russian(directory):
+    d = parse_message("Аброр акага беш юз доллар ойлик бердим", directory)
+    assert d.type == "expense" and d.group == "salary" and d.counterparty_name == "Аброр ака"
+    assert [(a.amount, a.currency) for a in d.amounts] == [(Decimal("500"), "USD")]
+    d = parse_message("етти миллион тўрт юз қирқ беш минг сум Месанга бердим", directory)
+    assert d.amounts[0].amount == Decimal("7445000") and d.amounts[0].currency == "UZS"
+    d = parse_message("семь миллионов четыреста сорок пять тысяч сум мягкий аванс", directory)
+    assert d.amounts[0].amount == Decimal("7445000") and d.counterparty_name == "Цех мягкой мебели"
+    d = parse_message("доставкага икки юз эллик минг сум бердим", directory)
+    assert d.group == "other" and d.amounts[0].amount == Decimal("250000")
+
+
+def test_words_to_numbers():
+    from nigget_finance.services.numwords import words_to_numbers as w
+
+    assert w("беш юз доллар") == "500 доллар"
+    assert w("7 миллион 445 минг сум") == "7445000 сум"
+    assert w("полтора миллиона сум") == "1500000 сум"
+    assert w("икки ярим миллион сум") == "2500000 сум"
+    assert w("он сказал") == "он сказал"  # «он» без числа рядом — не число
+    assert w("заказ 125") == "заказ 125"
