@@ -88,3 +88,23 @@ async def test_no_amount(directory):
 async def test_bare_number_after_order_marker_is_not_amount(directory):
     d = parse_message("1000$ Blum заказ 125", directory)
     assert len(d.amounts) == 1 and d.object == "заказ 125"
+
+
+async def test_uzbek_words(directory):
+    d = parse_message("-800$ Убайга бердим", directory)
+    assert d.type == "expense" and d.unknown_name == "Убай"
+    d = parse_message("7.445.000 сум Месанга бердим", directory)
+    assert d.type == "expense" and d.unknown_name == "Месан" and d.amounts[0].amount == Decimal("7445000")
+    d = parse_message("500$ Ольга", directory)  # без узбекского глагола окончание не трогаем
+    assert d.unknown_name == "Ольга"
+    d = parse_message("2 000 000 сум олдим", directory)
+    assert d.type == "income"
+
+
+def test_split_operations():
+    from nigget_finance.bot.handlers.ops import split_operations
+
+    assert split_operations("+100$\n+6000$ (Avaz Pro)\n\n-800$ Убайга бердим") == [
+        "+100$", "+6000$ (Avaz Pro)", "-800$ Убайга бердим"]
+    assert split_operations("500$ Охун\nаванс за ноябрь") == ["500$ Охун аванс за ноябрь"]
+    assert split_operations("500$ Охун") == ["500$ Охун"]

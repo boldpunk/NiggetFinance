@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 from functools import lru_cache
+from typing import Annotated
 from zoneinfo import ZoneInfo
 
 from pydantic import Field, field_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
 class Settings(BaseSettings):
@@ -12,7 +13,8 @@ class Settings(BaseSettings):
 
     bot_token: str = ""
     database_url: str = "postgresql+asyncpg://postgres@localhost:5432/nigget"
-    admin_ids: list[int] = Field(default_factory=list)
+    # «111, 222» или «111;222» — без JSON
+    admin_ids: Annotated[list[int], NoDecode] = Field(default_factory=list)
     tz: str = "Asia/Tashkent"
     backup_dir: str = "backups"
 

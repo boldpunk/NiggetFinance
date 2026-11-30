@@ -263,6 +263,7 @@ async def save_draft(session: AsyncSession, d: TxDraft, user: User) -> tuple[Tra
             select(Transaction).where(
                 Transaction.source_chat_id == d.source_chat_id,
                 Transaction.source_message_id == d.source_message_id,
+                Transaction.source_line == d.source_line,
             )
         )
         if existing is not None:
@@ -288,6 +289,7 @@ async def save_draft(session: AsyncSession, d: TxDraft, user: User) -> tuple[Tra
         raw_text=d.raw_text or "",
         source_chat_id=d.source_chat_id,
         source_message_id=d.source_message_id,
+        source_line=d.source_line,
         author_id=user.id,
         accrual_id=d.accrual_id,
     )

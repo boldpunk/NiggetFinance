@@ -97,27 +97,56 @@ async def show_draft(
 # ----------------------------------------------------------------- ввод текста
 
 
+def split_operations(text: str) -> list[str]:
+    """Многострочное сообщение: каждая строка с суммой — отдельная операция.
+    Строки без цифр приклеиваются к предыдущей (как продолжение/примечание)."""
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    if len(lines) < 2:
+        return [text.strip()]
+    ops: list[str] = []
+    for ln in lines:
+        if re.search(r"\d", ln) or not ops:
+            ops.append(ln)
+        else:
+            ops[-1] += " " + ln
+    return ops
+
+
 async def start_from_text(
     message: Message, state: FSMContext, session: AsyncSession, user: User, text: str,
     *, forced_type: str | None = None, forced_group: str | None = None, forced_category_id: int | None = None,
     op_date=None, backdated: bool = False,
 ) -> None:
     directory = await load_directory(session)
-    d = parse_message(text, directory, forced_type=forced_type, forced_group=forced_group,
-                      forced_category_id=forced_category_id)
-    if d.type == "transfer":
-        await message.answer("🔁 Для перевода между счетами воспользуйтесь мастером перевода:",
-                             reply_markup=kb([[("🔁 Перевод между счетами", "trf:start")]]))
-        return
-    if not d.amounts and not (forced_type or forced_group):
-        await message.answer("🤔 Не нашёл сумму в сообщении. Примеры:\n" + EXAMPLES)
-        return
-    d.source_chat_id = message.chat.id
-    d.source_message_id = message.message_id
-    d.op_date = op_date or today()
-    d.is_backdated = backdated
-    did = str(message.message_id)
-    await show_draft(message, state, session, did, d, directory)
+    parts = split_operations(text)
+    shown = 0
+    for i, part in enumerate(parts):
+        d = parse_message(part, directory, forced_type=forced_type, forced_group=forced_group,
+                          forced_category_id=forced_category_id)
+        if d.type == "transfer":
+            await message.answer(f"🔁 «{h(part)}» — для перевода между счетами воспользуйтесь мастером перевода:",
+                                 reply_markup=kb([[("🔁 Перевод между счетами", "trf:start")]]))
+            continue
+        if not d.amounts and not (forced_type or forced_group):
+            if len(parts) == 1:
+                await message.answer("🤔 Не нашёл сумму в сообщении. Примеры:\n" + EXAMPLES)
+            else:
+                await message.answer(f"🤔 Строка «{h(part)}»: не нашёл сумму, пропускаю.")
+            continue
+        d.source_chat_id = message.chat.id
+        d.source_message_id = message.message_id
+        d.source_line = i
+        d.op_date = op_date or today()
+        d.is_backdated = backdated
+        did = str(message.message_id) if len(parts) == 1 else f"{message.message_id}_{i}"
+        await show_draft(message, state, session, did, d, directory)
+        shown += 1
+    if shown > 1:
+        await message.answer(
+            f"📋 Из сообщения распознано операций: <b>{shown}</b>. Ответьте на вопросы в карточках выше "
+            "или подтвердите сразу все готовые.",
+            reply_markup=kb([[("✅ Подтвердить все готовые", f"dall:{message.message_id}")]]),
+        )
 
 
 @router.message(F.text == BTN_EXPENSE)
@@ -264,6 +293,20 @@ async def cb_draft_show(cb: CallbackQuery, state: FSMContext, session: AsyncSess
     await show_draft(cb, state, session, did, d)
 
 
+async def _commit_draft(session: AsyncSession, user: User, d: TxDraft) -> tuple[Transaction, str]:
+    if d.edit_tx_id:
+        tx = await session.get(Transaction, d.edit_tx_id)
+        if tx is None:
+            raise TxError("Операция не найдена.")
+        ok, why = await can_edit(session, user, tx)
+        if not ok:
+            raise TxError(why)
+        tx = await update_from_draft(session, tx, d, user)
+        return tx, f"✅ Операция #{tx.id} изменена (версия {tx.version})."
+    tx, created = await save_draft(session, d, user)
+    return tx, (f"✅ Сохранено. Операция #{tx.id}." if created else f"ℹ️ Эта операция уже сохранена ранее: #{tx.id}.")
+
+
 @router.callback_query(F.data.startswith("dok:"))
 async def cb_draft_confirm(cb: CallbackQuery, state: FSMContext, session: AsyncSession, user: User) -> None:
     if not can_write(user):
@@ -275,19 +318,7 @@ async def cb_draft_confirm(cb: CallbackQuery, state: FSMContext, session: AsyncS
     directory = await load_directory(session)
     if next_question(d, directory) is not None:
         return await show_draft(cb, state, session, did, d, directory)
-    if d.edit_tx_id:
-        tx = await session.get(Transaction, d.edit_tx_id)
-        if tx is None:
-            raise TxError("Операция не найдена.")
-        ok, why = await can_edit(session, user, tx)
-        if not ok:
-            return await deny(cb, why)
-        tx = await update_from_draft(session, tx, d, user)
-        created = True
-        head = f"✅ Операция #{tx.id} изменена (версия {tx.version})."
-    else:
-        tx, created = await save_draft(session, d, user)
-        head = f"✅ Сохранено. Операция #{tx.id}." if created else f"ℹ️ Эта операция уже сохранена ранее: #{tx.id}."
+    tx, head = await _commit_draft(session, user, d)
     await session.commit()
     await drop_draft(state, did)
     balances = await ledger.latest_balances(session, today())
@@ -298,6 +329,38 @@ async def cb_draft_confirm(cb: CallbackQuery, state: FSMContext, session: AsyncS
     if not await get_cash_day(session, today()):
         lines.append("\n⚠️ Касса на сегодня не открыта — нажмите «🔓 Открыть кассу».")
     await reply(cb, "\n".join(lines), kb([[("✏️ Изменить", f"tx:ed:{tx.id}"), ("❌ Отменить", f"tx:cx:{tx.id}")]]))
+
+
+@router.callback_query(F.data.startswith("dall:"))
+async def cb_draft_confirm_all(cb: CallbackQuery, state: FSMContext, session: AsyncSession, user: User) -> None:
+    """Подтвердить все готовые операции из многострочного сообщения.
+    Операции с вопросами или предупреждениями (минус, дубль) остаются на ручное подтверждение."""
+    if not can_write(user):
+        return await deny(cb)
+    mid = cb.data.split(":", 1)[1]  # type: ignore[union-attr]
+    drafts = (await state.get_data()).get("drafts") or {}
+    dids = sorted((k for k in drafts if k.startswith(f"{mid}_")), key=lambda k: int(k.split("_")[1]))
+    if not dids:
+        return await cb.answer("Все операции из этого сообщения уже обработаны.", show_alert=True)
+    directory = await load_directory(session)
+    saved, pending = [], []
+    for did in dids:
+        d = await get_draft(state, did)
+        if d is None:
+            continue
+        if (next_question(d, directory) is not None or await check_negative(session, d)
+                or await find_duplicates(session, d) or await is_day_closed(session, d.op_date or today())):
+            pending.append(d)
+            continue
+        tx, _ = await _commit_draft(session, user, d)
+        await session.commit()
+        await drop_draft(state, did)
+        saved.append(tx)
+    lines = [f"✅ Сохранено операций: <b>{len(saved)}</b>"] + [tx_line(tx) for tx in saved]
+    if pending:
+        lines += ["", f"⏳ Ждут ответа или ручного подтверждения: <b>{len(pending)}</b> — см. карточки выше:"]
+        lines += [f"• {h(d.raw_text)}" for d in pending]
+    await reply(cb, "\n".join(lines), edit=False)
 
 
 # ----------------------------------------------------------------- изменение черновика

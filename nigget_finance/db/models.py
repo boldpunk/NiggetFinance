@@ -228,6 +228,8 @@ class Transaction(TimestampMixin, Base):
     raw_text: Mapped[str] = mapped_column(Text, default="")
     source_chat_id: Mapped[int | None] = mapped_column(BigInteger)
     source_message_id: Mapped[int | None] = mapped_column(BigInteger)
+    # номер строки в многострочном сообщении (одно сообщение — несколько операций)
+    source_line: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     author_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     updated_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
@@ -246,7 +248,7 @@ class Transaction(TimestampMixin, Base):
     author: Mapped[User | None] = relationship(foreign_keys=[author_id], lazy="joined")
 
     __table_args__ = (
-        UniqueConstraint("source_chat_id", "source_message_id", name="ux_transactions_source_message"),
+        UniqueConstraint("source_chat_id", "source_message_id", "source_line", name="ux_transactions_source_message"),
         CheckConstraint("type in ('expense','income','transfer')", name="ck_transactions_type"),
         CheckConstraint("status in ('active','cancelled')", name="ck_transactions_status"),
     )

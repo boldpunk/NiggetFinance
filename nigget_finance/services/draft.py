@@ -56,6 +56,7 @@ class TxDraft:
     raw_text: str = ""
     source_chat_id: int | None = None
     source_message_id: int | None = None
+    source_line: int = 0
     # кандидаты, если имя совпало с несколькими справочниками
     ambiguous: list[CounterpartyMatch] = field(default_factory=list)
     # имя, которого нет в справочниках, и неизвестно, кто это

@@ -82,6 +82,17 @@ class Harness:
                     return b.callback_data  # type: ignore[return-value]
         raise AssertionError(f"кнопка «{startswith}» не найдена: {self.last_markup()}")
 
+    def find(self, data_prefix: str, text_prefix: str = "") -> str:
+        """Ищет кнопку во всех отправленных клавиатурах (от последней к первой)."""
+        for c in reversed(self.session.calls):
+            m = getattr(c, "reply_markup", None)
+            if isinstance(m, InlineKeyboardMarkup):
+                for row in m.inline_keyboard:
+                    for b in row:
+                        if (b.callback_data or "").startswith(data_prefix) and b.text.startswith(text_prefix):
+                            return b.callback_data  # type: ignore[return-value]
+        raise AssertionError(f"кнопка {data_prefix!r} {text_prefix!r} не найдена")
+
     async def send(self, text: str) -> None:
         msg = Message(message_id=next(_ids), date=datetime.now(), chat=self.chat, from_user=self.user, text=text)
         await self.dp.feed_update(self.bot, Update(update_id=next(_ids), message=msg))
@@ -253,3 +264,50 @@ async def test_debt_payment_flow(bot_env, session):
     await admin.click("⚠️ Подтвердить всё равно")
     await admin.press("debt:list")
     assert "долг 500 $" in admin.last_text()
+
+
+async def test_multiline_message_with_uzbek(bot_env, session, accounts):
+    """Сообщение со скриншота пользователя: 4 строки — 4 отдельные операции."""
+    admin = Harness(1)
+    await admin.send("🔓 Открыть кассу")
+    await admin.click("✍️ Ввести остатки")
+    await admin.send("1 000")
+    await admin.send("10 000 000")
+    await admin.click("Пропустить")
+    await admin.click("Пропустить")
+
+    before = len(admin.session.calls)
+    await admin.send("+100$\n+6000$ (Avaz Pro)\n-800$ Убайга бердим\n-7.445.000 Месан оплата")
+    texts = admin.texts()[before:]
+    assert any("распознано операций: <b>4</b>" in t for t in texts)
+    mid = admin.find("dall:").split(":")[1]
+    # 1–2: приходы, спрашиваем тип поступления
+    await admin.press(admin.find(f"q:{mid}_0:category", "Пополнение"))
+    await admin.press(admin.find(f"q:{mid}_1:category", "Прочие"))
+    # 3: расход 800$, «Убайга» → «Убай»
+    assert any("Кто такой «<b>Убай</b>»" in t for t in texts)
+    await admin.press(admin.find(f"q:{mid}_2:who", "👷"))
+    # 4: валюта не указана — спрашиваем, а не угадываем
+    assert any("В какой валюте сумма <b>7 445 000</b>" in t for t in texts)
+    await admin.press(admin.find(f"q:{mid}_3:currency", "UZS"))
+    await admin.press(admin.find(f"q:{mid}_3:who", "🤝"))
+    await admin.press(f"dall:{mid}")
+    assert "Сохранено операций: <b>4</b>" in admin.last_text()
+
+    async with db_session.session_scope() as s:
+        txs = (await s.scalars(select(Transaction).order_by(Transaction.id))).unique().all()
+        got = [(t.type, t.counterparty, [(i.currency, i.amount) for i in t.items]) for t in txs]
+        assert got == [
+            ("income", "", [("USD", Decimal("100.00"))]),
+            ("income", "", [("USD", Decimal("6000.00"))]),
+            ("expense", "Убай", [("USD", Decimal("800.00"))]),
+            ("expense", "Месан", [("UZS", Decimal("7445000.00"))]),
+        ]
+        assert txs[1].note == "Avaz Pro" and txs[3].note == "оплата"
+        bal = await ledger.current_balances(s, today())
+        assert bal[accounts["Наличные USD"].id] == Decimal("1000") + 100 + 6000 - 800
+        assert bal[accounts["Наличные UZS"].id] == Decimal("10000000") - 7445000
+    # повторное нажатие не создаёт дублей
+    await admin.press(f"dall:{mid}")
+    async with db_session.session_scope() as s:
+        assert len((await s.scalars(select(Transaction))).unique().all()) == 4

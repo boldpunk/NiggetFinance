@@ -97,8 +97,15 @@ INCOME_WORDS = {
     "приход", "прихода", "поступление", "поступило", "поступили", "получили", "получил", "получила",
     "получено", "кирим", "доход", "пополнение", "пополнил", "пополнила", "пополнили", "внесли", "внесение",
     "вернул", "вернула", "вернули",
+    # узбекский: олдим/олдик — получил(и), келди — пришло, тушди — поступило
+    "олдим", "олдик", "олинди", "келди", "тушди", "oldim", "oldik", "olindi", "keldi", "tushdi",
 }
-EXPENSE_WORDS = {"расход", "расходы", "чиқим", "чиким", "оплатили", "оплатил", "выдали", "выдал", "выдано", "дали", "дал"}
+EXPENSE_WORDS = {
+    "расход", "расходы", "чиқим", "чиким", "оплатили", "оплатил", "выдали", "выдал", "выдано", "дали", "дал",
+    # узбекский: бердим/бердик — отдал(и), тўладим — оплатил
+    "бердим", "бердик", "берилди", "бердй", "тўладим", "туладим", "тўладик", "туладик", "тўланди", "туланди",
+    "berdim", "berdik", "berildi", "to'ladim", "toladim", "to'landi", "tolandi",
+}
 TRANSFER_WORDS = {"перевод", "перевели", "перевел", "перевёл", "обмен", "обменяли", "конвертация", "переброс"}
 RETURN_WORDS = {"возврат", "вернул", "вернула", "вернули"}
 
@@ -116,6 +123,7 @@ NOTE_WORDS = {
     "аванс", "аванса", "авансом", "предоплата", "предоплату", "доплата", "доплату", "остаток", "долг", "долга",
     "бонус", "премия", "премию", "часть", "расчет", "расчёт", "полный", "полностью", "окончательный",
     "окончательно", "оплата", "оплату", "за", "штраф", "кредит", "займ", "заем", "заём", "аванс-",
+    "тўлов", "тулов", "tolov", "to'lov", "ойлик", "oylik", "пули", "пулы",
 }
 STOP_WORDS = {
     "на", "от", "для", "по", "в", "во", "и", "с", "со", "к", "ко", "из", "у", "о", "об", "это", "то", "+", "-",
@@ -231,6 +239,21 @@ def extract_bare_amounts(text: str) -> tuple[list[DraftAmount], str]:
     return found, rest
 
 
+UZ_DATIVE = re.compile(r"(?<=\w{3})(?:га|ка|қа|ga|ka|qa)$", re.IGNORECASE)
+UZ_MARKERS = (EXPENSE_WORDS | INCOME_WORDS) - {"расход", "расходы", "приход", "прихода", "доход", "оплатили", "оплатил",
+                                               "выдали", "выдал", "выдано", "дали", "дал", "получили", "получил",
+                                               "получила", "получено", "вернул", "вернула", "вернули", "поступление",
+                                               "поступило", "поступили", "пополнение", "пополнил", "пополнила",
+                                               "пополнили", "внесли", "внесение"}
+
+
+def _strip_uz_dative(words: list[str]) -> list[str]:
+    """«Убайга бердим» → «Убай»: дательный падеж в узбекском (-га/-ка/-қа)."""
+    if not words:
+        return words
+    return [UZ_DATIVE.sub("", words[0])] + words[1:]
+
+
 def _cap(s: str) -> str:
     return " ".join(w[:1].upper() + w[1:] if i == 0 else w for i, w in enumerate(s.split()))
 
@@ -291,13 +314,15 @@ def parse_message(
         return draft
     has_return = bool(norms & RETURN_WORDS)
     for t in tokens:
-        if t.norm in INCOME_WORDS and not forced_type and draft.type is None:
+        if t.norm in INCOME_WORDS:
             if t.norm in RETURN_WORDS:
                 continue  # «возврат» сам по себе неоднозначен
-            draft.type = "income"
+            if not forced_type and draft.type is None:
+                draft.type = "income"
             t.used = True
-        elif t.norm in EXPENSE_WORDS and not forced_type and draft.type is None:
-            draft.type = "expense"
+        elif t.norm in EXPENSE_WORDS:
+            if not forced_type and draft.type is None:
+                draft.type = "expense"
             t.used = True
     # «возврат от …» — поступление
     for i, t in enumerate(tokens[:-1]):
@@ -448,6 +473,8 @@ def parse_message(
 
     needs_person = draft.group in GROUP_TO_KIND or (draft.group is None and draft.type != "income")
     if name_words and draft.counterparty_id is None and not draft.ambiguous and needs_person:
+        if norms & UZ_MARKERS:
+            name_words = _strip_uz_dative(name_words)
         name = _cap(" ".join(name_words))
         if draft.group in GROUP_TO_KIND:
             draft.counterparty_kind = GROUP_TO_KIND[draft.group]
