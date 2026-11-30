@@ -1,0 +1,11 @@
+aiogram>=3.13,<4
+SQLAlchemy[asyncio]>=2.0.36,<2.2
+asyncpg>=0.29
+alembic>=1.13
+psycopg2-binary>=2.9
+pydantic-settings>=2.4
+APScheduler>=3.10,<4
+pandas>=2.2
+openpyxl>=3.1
+matplotlib>=3.9
+reportlab>=4.2

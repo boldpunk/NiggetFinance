@@ -1,0 +1,90 @@
+from decimal import Decimal
+
+from nigget_finance.services.parser import parse_message
+from nigget_finance.services.resolver import apply_answer, next_question
+
+
+async def test_spec_examples(session, directory, admin):
+    # «500$ Охун — зарплата»: Охуна ещё нет — будет создан как сотрудник
+    d = parse_message("500$ Охун — зарплата", directory)
+    assert d.type == "expense" and d.group == "salary"
+    assert d.counterparty_kind == "employee" and d.counterparty_name == "Охун" and d.counterparty_id is None
+    assert [(a.amount, a.currency) for a in d.amounts] == [(Decimal("500.00"), "USD")]
+
+    d = parse_message("300$ + 450000 сум Aluframe — Селхоз", directory)
+    assert d.group == "partner" and d.counterparty_name == "Aluframe" and d.object == "Селхоз"
+    assert [(a.amount, a.currency) for a in d.amounts] == [(Decimal("300"), "USD"), (Decimal("450000"), "UZS")]
+
+    d = parse_message("300$ + 450 000 сум Aluframe — Селхоз", directory)
+    assert [a.amount for a in d.amounts] == [Decimal("300"), Decimal("450000")]
+
+    d = parse_message("12000000 сум мягкий аванс — Селхоз", directory)
+    assert d.counterparty_name == "Цех мягкой мебели" and d.note == "аванс" and d.object == "Селхоз"
+
+    d = parse_message("2400000 сум Бунёд ака (картадан)", directory)
+    assert d.unknown_name == "Бунёд ака"
+    assert d.amounts[0].account_hint == "card" and d.amounts[0].currency == "UZS"
+
+    d = parse_message("1000$ Blum — заказ 125", directory)
+    assert d.counterparty_name == "Blum" and d.object == "заказ 125"
+    assert d.amounts[0].amount == Decimal("1000")
+
+
+async def test_ambiguous_currency_is_asked(directory):
+    d = parse_message("2400000 Бунёд ака", directory)
+    assert d.amounts[0].currency is None
+    qn = next_question(d, directory)
+    assert qn.key == "currency:0"
+    apply_answer(d, "currency:0", "UZS", directory)
+    qn = next_question(d, directory)
+    assert qn.key == "who"  # неизвестное имя: кто это (или приход) — спрашиваем, а не угадываем
+
+
+async def test_unknown_person_is_asked(directory):
+    d = parse_message("2400000 сум Бунёд ака", directory)
+    qn = next_question(d, directory)
+    assert qn.key == "who"
+    apply_answer(d, "who", "assembler", directory)
+    assert d.group == "assembler" and d.counterparty_name == "Бунёд ака"
+    assert next_question(d, directory) is None  # счёт по умолчанию — Наличные UZS
+
+
+async def test_card_hint_selects_card_account(directory, accounts):
+    d = parse_message("2400000 сум Blum (картадан)", directory)
+    assert next_question(d, directory) is None
+    assert d.amounts[0].account_id == accounts["Банковская карта"].id
+
+
+async def test_usd_card_hint_without_usd_card_asks(directory):
+    d = parse_message("500$ Blum картой", directory)
+    qn = next_question(d, directory)
+    assert qn.key == "account:0"
+
+
+async def test_other_expense_and_income(directory):
+    d = parse_message("50 000 сум обед", directory)
+    assert d.group == "other" and d.category_id is not None
+    d = parse_message("+5 000 000 сум пополнение кассы", directory)
+    assert d.type == "income" and d.group == "income"
+    d = parse_message("возврат от Blum 200$", directory)
+    assert d.type == "income" and d.counterparty_name == "Blum"
+    d = parse_message("+300$", directory)
+    assert d.type == "income" and next_question(d, directory).key == "category"
+
+
+async def test_multipliers(directory):
+    d = parse_message("1,5 млн сум такси", directory)
+    assert d.amounts[0].amount == Decimal("1500000")
+    d = parse_message("500к сум обед", directory)
+    assert d.amounts[0].amount == Decimal("500000")
+
+
+async def test_no_amount(directory):
+    d = parse_message("Охун зарплата", directory)
+    assert not d.amounts
+    assert next_question(d, directory).key == "amount"
+
+
+async def test_bare_number_after_order_marker_is_not_amount(directory):
+    d = parse_message("1000$ Blum заказ 125", directory)
+    assert len(d.amounts) == 1 and d.object == "заказ 125"

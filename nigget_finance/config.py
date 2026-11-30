@@ -1,0 +1,40 @@
+from __future__ import annotations
+
+from functools import lru_cache
+from zoneinfo import ZoneInfo
+
+from pydantic import Field, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+
+    bot_token: str = ""
+    database_url: str = "postgresql+asyncpg://postgres@localhost:5432/nigget"
+    admin_ids: list[int] = Field(default_factory=list)
+    tz: str = "Asia/Tashkent"
+    backup_dir: str = "backups"
+
+    @field_validator("admin_ids", mode="before")
+    @classmethod
+    def _split_ids(cls, v):
+        if isinstance(v, str):
+            return [int(x) for x in v.replace(";", ",").split(",") if x.strip()]
+        if isinstance(v, int):
+            return [v]
+        return v
+
+    @property
+    def zone(self) -> ZoneInfo:
+        return ZoneInfo(self.tz)
+
+    @property
+    def sync_database_url(self) -> str:
+        """URL для pg_dump / psql / alembic offline."""
+        return self.database_url.replace("+asyncpg", "")
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
