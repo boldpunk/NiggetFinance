@@ -3,9 +3,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
+import ssl
 
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
+from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.enums import ParseMode
 from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import BotCommand
@@ -27,6 +30,32 @@ COMMANDS = [
 ]
 
 
+class EnvProxySession(AiohttpSession):
+    """Сессия, учитывающая HTTPS_PROXY и SSL_CERT_FILE из окружения (серверы за прокси)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        cafile = os.environ.get("SSL_CERT_FILE")
+        if cafile and os.path.exists(cafile):
+            self._connector_init["ssl"] = ssl.create_default_context(cafile=cafile)
+
+    async def create_session(self):  # type: ignore[override]
+        from aiohttp import ClientSession
+
+        if self._should_reset_connector:
+            await self.close()
+        if self._session is None or self._session.closed:
+            self._session = ClientSession(connector=self._connector_type(**self._connector_init), trust_env=True)
+            self._should_reset_connector = False
+        return self._session
+
+
+def make_session() -> AiohttpSession:
+    if os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy"):
+        return EnvProxySession()
+    return AiohttpSession()
+
+
 def build_dispatcher() -> Dispatcher:
     dp = Dispatcher(storage=MemoryStorage())
     mw = AuthSessionMiddleware()
@@ -45,7 +74,7 @@ async def main() -> None:
     init_engine()
     async with session_scope() as s:
         await seed(s, cfg.admin_ids)
-    bot = Bot(cfg.bot_token, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
+    bot = Bot(cfg.bot_token, session=make_session(), default=DefaultBotProperties(parse_mode=ParseMode.HTML))
     await bot.set_my_commands(COMMANDS)
     dp = build_dispatcher()
     await scheduler.start(bot)

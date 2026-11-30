@@ -15,7 +15,7 @@ psql -h localhost -U postgres -tc "select 1 from pg_database where datname='nigg
 export DATABASE_URL=postgresql+asyncpg://postgres@localhost:5432/nigget
 export BACKUP_DIR=/var/tmp/nigget_backups
 alembic upgrade head
-pkill -f "nigget_finance.bot.main" || true
+pkill -f "python3 -m nigget_finance[.]bot[.]main" || true
 nohup python3 -m nigget_finance.bot.main > /var/tmp/nigget_bot.log 2>&1 &
 sleep 5
 tail -5 /var/tmp/nigget_bot.log
