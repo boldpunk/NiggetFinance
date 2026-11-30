@@ -9,7 +9,8 @@ from .models import Account, AccountKind, Category, CategoryGroup, Partner, Role
 DEFAULT_PARTNERS: list[tuple[str, str]] = [
     ("SPS Service", "sps,спс,sps сервис,спс сервис"),
     ("EMAN", "эман,иман"),
-    ("Цех мягкой мебели", "мягкий,мягкая,мягкой,мягкое,мягкие,мягкому,мягкая мебель,мягкой мебели,мягкий цех,мягкая мебел"),
+    ("Цех мягкой мебели", "мягк,мягкий,мягкая,мягкой,мягкое,мягкие,мягкому,мягкую,мягкая мебель,мягкой мебели,"
+                          "мягкую мебель,мягкий цех,мягкая мебел,юмшоқ,юмшок,yumshoq"),
     ("Покраска", "покраска,покраску,покраски,покраске,покрасчик,покрасчику,малярка"),
     ("Aluframe", "алюфрейм,алюфрем,алюфрейм,aluframe"),
     ("Blum", "блюм,блум"),
@@ -51,9 +52,15 @@ DEFAULT_SETTINGS: dict[str, str] = {
 
 async def seed(session: AsyncSession, admin_ids: list[int] | None = None) -> None:
     for name, aliases in DEFAULT_PARTNERS:
-        exists = await session.scalar(select(Partner.id).where(func.lower(Partner.name) == name.lower()))
-        if not exists:
+        partner = await session.scalar(select(Partner).where(func.lower(Partner.name) == name.lower()))
+        if partner is None:
             session.add(Partner(name=name, aliases=aliases))
+        else:
+            # дополняем синонимы новыми значениями по умолчанию, не трогая добавленные вручную
+            have = partner.alias_list
+            missing = [a for a in aliases.split(",") if a and a not in have]
+            if missing:
+                partner.aliases = ",".join(have + missing)
 
     for group, name, keywords, sort in DEFAULT_CATEGORIES:
         exists = await session.scalar(select(Category.id).where(Category.group == group, Category.name == name))

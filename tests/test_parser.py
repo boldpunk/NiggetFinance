@@ -131,3 +131,12 @@ def test_words_to_numbers():
     assert w("икки ярим миллион сум") == "2500000 сум"
     assert w("он сказал") == "он сказал"  # «он» без числа рядом — не число
     assert w("заказ 125") == "заказ 125"
+
+
+async def test_transcribed_phrases(session, directory):
+    """Фразы в том виде, в каком их вернул OpenAI при распознавании тестовых голосовых."""
+    d = parse_message("Аброр акага 500$ ойлик бердим.", directory)
+    assert d.group == "salary" and d.counterparty_name == "Аброр ака" and d.amounts[0].amount == Decimal("500")
+    d = parse_message("7 445 000 сум месяну за мягкую мебель объект Селхоз", directory)
+    assert d.counterparty_name == "Цех мягкой мебели" and d.object == "Селхоз"
+    assert d.amounts[0].amount == Decimal("7445000") and d.amounts[0].currency == "UZS"
