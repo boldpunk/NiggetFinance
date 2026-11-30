@@ -68,6 +68,7 @@ class TxDraft:
     # редактирование существующей операции
     edit_tx_id: int | None = None
     # подтверждения пользователя
+    ask_accounts: bool = False  # пользователь хочет выбрать счёт вручную
     negative_ok: bool = False
     duplicate_ok: bool = False
     # подсказки для клиента

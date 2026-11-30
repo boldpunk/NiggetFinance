@@ -88,7 +88,9 @@ def next_question(d: TxDraft, directory: Directory) -> Question | None:
     for i, a in enumerate(d.amounts):
         if a.account_id is None:
             candidates = [acc for acc in directory.accounts if acc.currency == a.currency]
-            if a.account_hint:
+            if d.ask_accounts:
+                pass
+            elif a.account_hint:
                 hinted = [acc for acc in candidates if acc.kind == a.account_hint]
                 if len(hinted) == 1:
                     a.account_id = hinted[0].id
@@ -104,7 +106,7 @@ def next_question(d: TxDraft, directory: Directory) -> Question | None:
                 if len(defaults) == 1:
                     a.account_id = defaults[0].id
                     continue
-            if len(candidates) == 1 and not a.account_hint:
+            if len(candidates) == 1 and not a.account_hint and not d.ask_accounts:
                 a.account_id = candidates[0].id
                 continue
             if not candidates:
@@ -126,12 +128,24 @@ def next_question(d: TxDraft, directory: Directory) -> Question | None:
 
 def apply_answer(d: TxDraft, key: str, value: str, directory: Directory) -> None:
     """Применяет ответ (кнопку или текст) к черновику."""
-    if key.startswith("currency:"):
+    if key == "amount":
+        from .parser import extract_amounts, extract_bare_amounts
+
+        amounts, rest = extract_amounts(value)
+        if not amounts:
+            amounts, _ = extract_bare_amounts(rest)
+        if not amounts:
+            raise ValueError("Не удалось распознать сумму. Пример: 500$ или 450 000 сум")
+        d.amounts = amounts
+        d.ask_accounts = False
+    elif key.startswith("currency:"):
         i = int(key.split(":")[1])
         d.amounts[i].currency = value
     elif key.startswith("account:"):
         i = int(key.split(":")[1])
         d.amounts[i].account_id = int(value)
+        if all(a.account_id for a in d.amounts):
+            d.ask_accounts = False
     elif key == "type":
         d.type = value
         if value == "income" and d.group in GROUP_TO_KIND and d.counterparty_kind:

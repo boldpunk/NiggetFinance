@@ -1,0 +1,119 @@
+"""Запланированные уведомления: открытие кассы, повторные напоминания, закрытие дня, резервная копия."""
+from __future__ import annotations
+
+import logging
+from datetime import datetime, timedelta
+
+from aiogram import Bot
+from aiogram.types import FSInputFile
+from apscheduler.schedulers.asyncio import AsyncIOScheduler
+from apscheduler.triggers.cron import CronTrigger
+from apscheduler.triggers.interval import IntervalTrigger
+from sqlalchemy import select
+
+from ..config import get_settings
+from ..db.models import Role, User
+from ..db.session import session_scope
+from ..services import analytics, backup
+from ..services import settings as cfg
+from ..services.transactions import get_cash_day
+from ..timeutil import fmt_date, now, today
+from .ui import chunks, kb
+
+log = logging.getLogger(__name__)
+
+_scheduler: AsyncIOScheduler | None = None
+_bot: Bot | None = None
+
+
+async def _recipients(roles=(Role.ADMIN, Role.OPERATOR)) -> list[int]:
+    async with session_scope() as s:
+        rows = (await s.scalars(select(User).where(User.is_active.is_(True), User.notify.is_(True),
+                                                   User.role.in_([r.value for r in roles])))).all()
+        return [u.telegram_id for u in rows]
+
+
+async def _send(chat_ids: list[int], text: str, markup=None) -> None:
+    assert _bot is not None
+    for cid in chat_ids:
+        try:
+            for i, part in enumerate(chunks(text)):
+                await _bot.send_message(cid, part, reply_markup=markup if i == len(chunks(text)) - 1 else None)
+        except Exception as e:  # noqa: BLE001 — пользователь мог заблокировать бота
+            log.warning("Не удалось отправить уведомление %s: %s", cid, e)
+
+
+async def remind_open(repeat: bool = False) -> None:
+    async with session_scope() as s:
+        cd = await get_cash_day(s, today())
+        if cd is not None:
+            return
+        if repeat:
+            open_t = await cfg.get_time(s, "open_reminder_time", "09:00")
+            close_t = await cfg.get_time(s, "close_reminder_time", "20:00")
+            t = now().time()
+            if not (open_t < t < close_t):
+                return
+    prefix = "⏰ Напоминание: касса ещё не открыта!" if repeat else "☀️ Доброе утро!"
+    await _send(await _recipients(),
+                f"{prefix}\nОткройте кассу на {fmt_date(today())}: введите остатки USD/UZS или перенесите вчерашние.",
+                kb([[("↪️ Перенести остатки", f"cash:carry:{today().isoformat()}")],
+                    [("✍️ Ввести остатки", f"cash:enter:{today().isoformat()}")]]))
+
+
+async def remind_close() -> None:
+    async with session_scope() as s:
+        cd = await get_cash_day(s, today())
+        if cd is not None and cd.status == "closed":
+            return
+        text = await analytics.daily_report_text(s, today())
+    await _send(await _recipients(), "🌙 Конец рабочего дня.\n\n" + text,
+                kb([[("✍️ Ввести факт и закрыть", f"cash:actual:{today().isoformat()}")],
+                    [("🔒 Закрыть без сверки", f"cash:close:{today().isoformat()}")]]))
+
+
+async def daily_backup() -> None:
+    try:
+        path = await backup.make_backup()
+    except Exception as e:  # noqa: BLE001
+        log.exception("Ошибка резервного копирования")
+        await _send(await _recipients((Role.ADMIN,)), f"⚠️ Ошибка автоматического резервного копирования: {e}")
+        return
+    assert _bot is not None
+    for cid in await _recipients((Role.ADMIN,)):
+        try:
+            await _bot.send_document(cid, FSInputFile(path), caption=f"💾 Автоматическая резервная копия {path.name}",
+                                     disable_notification=True)
+        except Exception as e:  # noqa: BLE001
+            log.warning("Не удалось отправить копию %s: %s", cid, e)
+
+
+async def reschedule() -> None:
+    if _scheduler is None:
+        return
+    tz = get_settings().zone
+    async with session_scope() as s:
+        open_t = await cfg.get_time(s, "open_reminder_time", "09:00")
+        close_t = await cfg.get_time(s, "close_reminder_time", "20:00")
+        backup_t = await cfg.get_time(s, "backup_time", "23:30")
+        repeat = await cfg.get_int(s, "repeat_open_reminder_minutes", 60)
+    _scheduler.remove_all_jobs()
+    _scheduler.add_job(remind_open, CronTrigger(hour=open_t.hour, minute=open_t.minute, timezone=tz), id="open")
+    _scheduler.add_job(remind_close, CronTrigger(hour=close_t.hour, minute=close_t.minute, timezone=tz), id="close")
+    _scheduler.add_job(daily_backup, CronTrigger(hour=backup_t.hour, minute=backup_t.minute, timezone=tz), id="backup")
+    if repeat > 0:
+        first = datetime.combine(today(), open_t, tzinfo=tz) + timedelta(minutes=repeat)
+        while first < now():
+            first += timedelta(minutes=repeat)
+        _scheduler.add_job(remind_open, IntervalTrigger(minutes=repeat, start_date=first, timezone=tz),
+                           kwargs={"repeat": True}, id="open_repeat")
+    log.info("Расписание: открытие %s, закрытие %s, бэкап %s, повтор %s мин", open_t, close_t, backup_t, repeat)
+
+
+async def start(bot: Bot) -> AsyncIOScheduler:
+    global _scheduler, _bot
+    _bot = bot
+    _scheduler = AsyncIOScheduler(timezone=get_settings().zone)
+    _scheduler.start()
+    await reschedule()
+    return _scheduler

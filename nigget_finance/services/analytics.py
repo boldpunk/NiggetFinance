@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import calendar
+from html import escape
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, timedelta
@@ -281,12 +282,12 @@ def tx_line(tx: Transaction, with_date: bool = False) -> str:
         out = next((i for i in tx.items if i.direction == "out"), None)
         inn = next((i for i in tx.items if i.direction == "in"), None)
         if out and inn:
-            amounts.append(f"{fmt_money(out.amount, out.currency)} {out.account.name} → "
-                           f"{fmt_money(inn.amount, inn.currency)} {inn.account.name}")
+            amounts.append(f"{fmt_money(out.amount, out.currency)} {escape(out.account.name)} → "
+                           f"{fmt_money(inn.amount, inn.currency)} {escape(inn.account.name)}")
     else:
         amounts = [fmt_money(i.amount, i.currency) for i in tx.items]
-    who = tx.counterparty or (tx.category.name if tx.category else "")
-    extra = " · ".join(x for x in (tx.object, tx.note) if x)
+    who = escape(tx.counterparty or (tx.category.name if tx.category else ""))
+    extra = escape(" · ".join(x for x in (tx.object, tx.note) if x))
     cancelled = " ❌<i>отменена</i>" if tx.status == TxStatus.CANCELLED else ""
     d = f"{tx.op_date.strftime('%d.%m')} " if with_date else ""
     return f"{d}#{tx.id} {sign} {' + '.join(amounts)} — {who}{(' · ' + extra) if extra else ''}{cancelled}"
@@ -330,7 +331,7 @@ async def period_report_text(session: AsyncSession, start: date, end: date, dail
     if cats:
         for g, name, t, cnt in cats:
             label = GROUP_LABEL.get(g, g) if g != "other" else f"Прочие: {name}"
-            lines.append(f"• {label}: {fmt_totals(t)} ({cnt})")
+            lines.append(f"• {escape(label)}: {fmt_totals(t)} ({cnt})")
     else:
         lines.append("— нет расходов")
 
@@ -340,7 +341,7 @@ async def period_report_text(session: AsyncSession, start: date, end: date, dail
         if not rows:
             lines.append("—")
         for name, t, cnt in rows[:15]:
-            lines.append(f"• {name}: {fmt_totals(t)} ({cnt})")
+            lines.append(f"• {escape(name)}: {fmt_totals(t)} ({cnt})")
         if len(rows) > 15:
             lines.append(f"… и ещё {len(rows) - 15}")
 
@@ -368,7 +369,7 @@ async def period_report_text(session: AsyncSession, start: date, end: date, dail
             if row.closing_actual is not None:
                 diff = row.closing_actual - row.closing
                 mark = "✅" if diff == 0 else "⚠️"
-                disc.append(f"{mark} {row.account_name}: факт {fmt_money(row.closing_actual, cur)}, "
+                disc.append(f"{mark} {escape(row.account_name)}: факт {fmt_money(row.closing_actual, cur)}, "
                             f"расчёт {fmt_money(row.closing, cur)}, расхождение {fmt_money(diff, cur)}")
     lines.append("")
     lines.append("<b>Расхождение с фактическим остатком</b>")
@@ -386,7 +387,7 @@ async def balances_text(session: AsyncSession, day: date) -> str:
         lines.append(f"<b>{cur}</b>")
         for row in cd.accounts:
             warn = " ⚠️" if row.closing < 0 else ""
-            lines.append(f"• {row.account_name}: <b>{fmt_money(row.closing, cur)}</b>{warn}")
+            lines.append(f"• {escape(row.account_name)}: <b>{fmt_money(row.closing, cur)}</b>{warn}")
         lines.append(f"Итого {cur}: <b>{fmt_money(cd.closing, cur)}</b>")
         totals_[cur] = cd.closing
     if rate:

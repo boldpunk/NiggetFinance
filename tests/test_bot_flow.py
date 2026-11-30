@@ -1,0 +1,255 @@
+"""Сквозной тест диалогов бота: апдейты проходят через диспетчер aiogram, Telegram API подменён."""
+from __future__ import annotations
+
+import itertools
+from datetime import datetime
+from decimal import Decimal
+from typing import Any
+
+import pytest
+from aiogram import Bot
+from aiogram.client.default import DefaultBotProperties
+from aiogram.client.session.base import BaseSession
+from aiogram.methods import TelegramMethod
+from aiogram.types import CallbackQuery, Chat, InlineKeyboardMarkup, Message, Update
+from aiogram.types import User as TgUser
+from sqlalchemy import select
+
+from nigget_finance.bot.main import build_dispatcher
+from nigget_finance.db import session as db_session
+from nigget_finance.db.models import CashDay, Employee, Transaction
+from nigget_finance.services import ledger
+from nigget_finance.timeutil import today
+
+from .conftest import TEST_URL
+
+_ids = itertools.count(1000)
+_DP = None
+
+
+def dispatcher():
+    global _DP
+    if _DP is None:
+        _DP = build_dispatcher()
+    return _DP
+
+
+class FakeSession(BaseSession):
+    def __init__(self) -> None:
+        super().__init__()
+        self.calls: list[TelegramMethod] = []
+
+    async def make_request(self, bot, method, timeout=None) -> Any:  # noqa: ANN001
+        self.calls.append(method)
+        name = type(method).__name__
+        if name in ("SendMessage", "EditMessageText", "SendDocument", "SendPhoto"):
+            return Message(message_id=next(_ids), date=datetime.now(), chat=Chat(id=method.chat_id or 1, type="private"),
+                           text=getattr(method, "text", None) or getattr(method, "caption", None))
+        return True
+
+    async def stream_content(self, *a, **k):  # pragma: no cover
+        yield b""
+
+    async def close(self) -> None:
+        pass
+
+
+class Harness:
+    def __init__(self, tg_id: int) -> None:
+        self.session = FakeSession()
+        self.bot = Bot("42:TEST", session=self.session, default=DefaultBotProperties(parse_mode="HTML"))
+        self.dp = dispatcher()
+        self.user = TgUser(id=tg_id, is_bot=False, first_name="Тест")
+        self.chat = Chat(id=tg_id, type="private")
+
+    def texts(self) -> list[str]:
+        return [getattr(c, "text", None) or getattr(c, "caption", None) or "" for c in self.session.calls]
+
+    def last_text(self) -> str:
+        return [t for t in self.texts() if t][-1]
+
+    def last_markup(self) -> InlineKeyboardMarkup:
+        for c in reversed(self.session.calls):
+            m = getattr(c, "reply_markup", None)
+            if isinstance(m, InlineKeyboardMarkup):
+                return m
+        raise AssertionError("нет inline-клавиатуры")
+
+    def button(self, startswith: str) -> str:
+        for row in self.last_markup().inline_keyboard:
+            for b in row:
+                if b.text.startswith(startswith):
+                    return b.callback_data  # type: ignore[return-value]
+        raise AssertionError(f"кнопка «{startswith}» не найдена: {self.last_markup()}")
+
+    async def send(self, text: str) -> None:
+        msg = Message(message_id=next(_ids), date=datetime.now(), chat=self.chat, from_user=self.user, text=text)
+        await self.dp.feed_update(self.bot, Update(update_id=next(_ids), message=msg))
+
+    async def press(self, data: str) -> None:
+        msg = Message(message_id=next(_ids), date=datetime.now(), chat=self.chat, text="…")
+        cb = CallbackQuery(id=str(next(_ids)), from_user=self.user, chat_instance="x", data=data, message=msg)
+        await self.dp.feed_update(self.bot, Update(update_id=next(_ids), callback_query=cb))
+
+    async def click(self, startswith: str) -> None:
+        await self.press(self.button(startswith))
+
+
+@pytest.fixture
+async def bot_env(session):
+    db_session.init_engine(TEST_URL)
+    yield
+    await db_session.get_engine().dispose()
+
+
+async def test_full_day(bot_env, session, accounts):
+    admin = Harness(1)
+    await admin.send("/start")
+    assert "Здравствуйте" in admin.last_text()
+
+    # открытие кассы с вводом остатков
+    await admin.send("🔓 Открыть кассу")
+    await admin.click("✍️ Ввести остатки")
+    await admin.send("5 000")          # Наличные USD
+    await admin.send("30 000 000")     # Наличные UZS
+    await admin.click("= Как расчётный")  # карта
+    await admin.click("Пропустить")       # банк
+    assert "Касса открыта" in admin.last_text()
+
+    # операция с двумя валютами
+    await admin.send("300$ + 450 000 сум Aluframe — Селхоз")
+    assert "Aluframe" in admin.last_text() and "Селхоз" in admin.last_text()
+    await admin.click("✅ Подтвердить")
+    assert "Сохранено" in admin.last_text()
+
+    # неизвестный человек и неуказанная валюта → уточнения
+    await admin.send("2400000 Бунёд ака")
+    assert "В какой валюте" in admin.last_text()
+    await admin.click("UZS")
+    assert "Кто такой" in admin.last_text()
+    await admin.click("🔧 Сборщик")
+    await admin.click("✏️ Изменить")
+    await admin.click("🏗 Объект")
+    await admin.send("Чиланзар")
+    assert "Чиланзар" in admin.last_text()
+    await admin.click("✅ Подтвердить")
+    assert "Сохранено" in admin.last_text()
+
+    # зарплата, новый сотрудник запоминается
+    await admin.send("500$ Охун — зарплата")
+    await admin.click("✅ Подтвердить")
+    async with db_session.session_scope() as s:
+        assert await s.scalar(select(Employee).where(Employee.name == "Охун")) is not None
+    # во второй раз — уже известен, сразу зарплата
+    await admin.send("100$ Охуну")
+    assert "Сотрудник: <b>Охун</b>" in admin.last_text() and "новый" not in admin.last_text()
+    await admin.click("❌ Отмена")
+
+    # повторное нажатие «Подтвердить» не создаёт дубль
+    await admin.send("50 000 сум обед")
+    ok = admin.button("✅ Подтвердить")
+    await admin.press(ok)
+    await admin.press(ok)
+
+    # перевод между счетами
+    await admin.send("💰 Остаток кассы")
+    await admin.click("🔁 Перевод")
+    await admin.click("Наличные USD")
+    await admin.click("Наличные UZS")
+    await admin.send("100")
+    await admin.send("12 800")  # курс
+    await admin.click("✅ Верно")
+    await admin.click("✅ Подтвердить")
+    assert "Сохранено" in admin.last_text()
+
+    async with db_session.session_scope() as s:
+        txs = (await s.scalars(select(Transaction))).unique().all()
+        assert len(txs) == 5  # Aluframe, Бунёд, Охун, обед, перевод
+        bal = await ledger.current_balances(s, today())
+        usd = accounts["Наличные USD"].id
+        uzs = accounts["Наличные UZS"].id
+        assert bal[usd] == Decimal("5000") - 300 - 500 - 100
+        assert bal[uzs] == Decimal("30000000") - 450000 - 2400000 - 50000 + 1280000
+
+    # отчёты и выгрузки
+    await admin.send("📑 Отчёты")
+    await admin.press("rep:today")
+    assert any("Ежедневный финансовый отчёт" in t for t in admin.texts())
+    await admin.click("📊 Excel")
+    await admin.press(admin.button("📄 PDF"))
+    await admin.press(admin.button("🖼 PNG"))
+    names = [type(c).__name__ for c in admin.session.calls]
+    assert names.count("SendDocument") >= 2 and "SendPhoto" in names
+
+    # аналитика и история
+    await admin.send("📈 Аналитика")
+    await admin.press("anp:par:month")
+    assert "Aluframe" in admin.last_text()
+    await admin.send("📜 История операций")
+    await admin.press("his:today")
+    assert "/op_1" in admin.last_text()
+    await admin.send("/find Aluframe")
+    assert "найдено 1" in admin.last_text()
+
+    # изменение и отмена операции с причиной
+    await admin.send("/op_1")
+    await admin.click("✏️ Изменить")
+    await admin.click("📝 Примечание")
+    await admin.send("исправлено")
+    await admin.click("✅ Подтвердить")
+    assert "изменена" in admin.last_text()
+    await admin.send("/op_1")
+    await admin.click("❌ Отменить")
+    await admin.send("ошибочная запись")
+    assert "отменена" in admin.last_text()
+
+    # закрытие дня со сверкой
+    await admin.send("🔒 Закрыть день")
+    await admin.click("✍️ Ввести фактический")
+    await admin.send("4 400")
+    await admin.click("= Как расчётный")
+    await admin.click("Пропустить")
+    await admin.click("Пропустить")
+    await admin.click("✅ Закрыть день")
+    assert "День закрыт" in "\n".join(admin.texts()[-3:])
+    async with db_session.session_scope() as s:
+        cd = await s.scalar(select(CashDay).where(CashDay.day == today()))
+        assert cd.status == "closed"
+
+    # после закрытия обычная запись запрещена
+    await admin.send("10$ Blum")
+    assert "закрыт" in admin.last_text() and "/backdate" in admin.last_text()
+
+
+async def test_viewer_cannot_write(bot_env, session):
+    viewer = Harness(3)
+    await viewer.send("500$ Охун")
+    assert "только для просмотра" in viewer.last_text()
+    await viewer.send("💰 Остаток кассы")
+    assert "Остаток кассы" in viewer.last_text()
+
+
+async def test_unknown_user_denied(bot_env, session):
+    stranger = Harness(999)
+    await stranger.send("/start")
+    assert "Доступ запрещён" in stranger.last_text() and "999" in stranger.last_text()
+
+
+async def test_debt_payment_flow(bot_env, session):
+    admin = Harness(1)
+    await admin.send("🤝 Партнёры")
+    await admin.press("debt:new:0")
+    await admin.click("Blum")
+    await admin.send("2000$ — Селхоз, фурнитура")
+    await admin.click("✅ Подтвердить")
+    assert "Начисление #1 создано" in admin.last_text()
+    await admin.press("debt:p:6")
+    await admin.click("💸 Оплатить")
+    assert "Укажите сумму" in admin.last_text()
+    await admin.send("1500$")
+    assert "Зачёт в долг" in admin.last_text()
+    # касса пуста — бот предупреждает об отрицательном остатке и требует явного подтверждения
+    assert "станет отрицательным" in admin.last_text()
+    await admin.click("⚠️ Подтвердить всё равно")
+    await admin.press("debt:list")
+    assert "долг 500 $" in admin.last_text()
