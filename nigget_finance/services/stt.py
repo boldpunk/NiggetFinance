@@ -59,6 +59,11 @@ async def transcribe(audio: bytes, filename: str = "voice.ogg", prompt: str = ""
         async with s.post(OPENAI_URL, data=form, headers={"Authorization": f"Bearer {key}"}, ssl=_ssl_context()) as r:
             if r.status in (401, 403):
                 raise STTNotConfigured("Нет доступа к OpenAI: не задан или неверный API-ключ.")
+            if r.status == 429:
+                body = await r.text()
+                if "insufficient_quota" in body:
+                    raise STTError("на балансе OpenAI нет средств — пополните его в разделе Billing.")
+                raise STTError("слишком много запросов к OpenAI, попробуйте через минуту.")
             if r.status != 200:
                 raise STTError(f"OpenAI вернул ошибку {r.status}: {(await r.text())[:300]}")
             data = await r.json()
