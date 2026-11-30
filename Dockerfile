@@ -1,12 +1,19 @@
-FROM python:3.12-slim
+FROM python:3.12-slim-bookworm
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     TZ=Asia/Tashkent
 
-# postgresql-client — для резервного копирования (pg_dump / pg_restore), шрифты — для PDF/PNG с кириллицей
+# postgresql-client 17 из репозитория PostgreSQL — для резервных копий (pg_dump/pg_restore) любой версии сервера до 17;
+# шрифты — для PDF/PNG с кириллицей
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends postgresql-client fonts-dejavu-core tzdata \
+    && apt-get install -y --no-install-recommends ca-certificates curl gnupg fonts-dejavu-core tzdata \
+    && install -d /usr/share/postgresql-common/pgdg \
+    && curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+    && echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt bookworm-pgdg main" > /etc/apt/sources.list.d/pgdg.list \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends postgresql-client-17 \
+    && apt-get purge -y curl gnupg && apt-get autoremove -y \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
