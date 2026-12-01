@@ -15,7 +15,7 @@ from .. import APP_NAME
 from ..db.models import GROUP_LABEL, TX_TYPE_LABEL, TxType
 from ..money import ZERO, fmt_money
 from ..timeutil import fmt_date, fmt_dt, now
-from . import analytics, charts, debts, ledger, transactions
+from . import analytics, brand, charts, debts, ledger, transactions
 from .analytics import Period
 
 CHART_KINDS = [
@@ -80,7 +80,7 @@ async def chart_png(session: AsyncSession, kind: str, p: Period) -> bytes:
         # в каждой валютной панели — свои топ-10
         data = [(n, {c: v for c, v in t.items() if (c == "USD" and n in {r[0] for r in usd_top})
                      or (c == "UZS" and n in {r[0] for r in uzs_top})}) for n, t in merged.items()]
-        return charts.hbars(data, "Топ-10 партнёров по выплатам", color=charts.SERIES[2])
+        return charts.hbars(data, "Топ-10 партнёров по выплатам")
     if kind == "flow":
         inc = await analytics.daily(session, p.start, p.end, TxType.INCOME)
         exp = await analytics.daily(session, p.start, p.end, TxType.EXPENSE)
@@ -102,12 +102,15 @@ async def chart_png(session: AsyncSession, kind: str, p: Period) -> bytes:
 
 # ----------------------------------------------------------------- Excel
 
-HEADER_FILL = PatternFill("solid", fgColor="1F3A5F")
-HEADER_FONT = Font(bold=True, color="FFFFFF")
-TOTAL_FONT = Font(bold=True)
-TOTAL_FILL = PatternFill("solid", fgColor="EEF2F7")
-THIN = Side(style="thin", color="D0D7E1")
-MONEY_FMT = '#,##0.00;[Red]-#,##0.00'
+# Цвета дизайн-системы (assets/brand/tokens.json): шапка — surface-sunken, линейки — rule, итог — двойная черта
+HEADER_FILL = PatternFill("solid", fgColor="E8ECE6")
+HEADER_FONT = Font(bold=True, color="142019")
+TOTAL_FONT = Font(bold=True, color="142019")
+TOTAL_FILL = PatternFill("solid", fgColor="E8ECE6")
+TOTAL_BORDER = Border(top=Side(style="double", color="7F8D84"))
+THIN = Side(style="thin", color="CBD4CC")
+STRONG = Side(style="medium", color="7F8D84")
+MONEY_FMT = '#,##0.00;[Red]-#,##0.00'  # минус — «красными чернилами»
 INT_FMT = "0"
 
 
@@ -116,17 +119,17 @@ def _sheet(wb: Workbook, title: str, headers: list[str], widths: list[int] | Non
     ws = wb.create_sheet(title)
     row = 1
     if caption:
-        ws.cell(row=1, column=1, value=caption).font = Font(bold=True, size=12)
+        ws.cell(row=1, column=1, value=caption).font = Font(bold=True, size=14, color="0E5C45")
         row = 3
     for i, h in enumerate(headers, 1):
         c = ws.cell(row=row, column=i, value=h)
         c.fill, c.font = HEADER_FILL, HEADER_FONT
         c.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
-        c.border = Border(bottom=THIN)
+        c.border = Border(bottom=STRONG)
         ws.column_dimensions[get_column_letter(i)].width = (widths[i - 1] if widths else max(12, len(h) + 2))
     ws.row_dimensions[row].height = 30
     ws.freeze_panes = ws.cell(row=row + 1, column=1)
-    ws.sheet_properties.tabColor = "1F3A5F"
+    ws.sheet_properties.tabColor = "0E5C45"
     return ws
 
 
@@ -153,6 +156,7 @@ def _finish(ws: Worksheet, money_cols: list[int], total_label_col: int = 1, tota
         for c in range(1, ncols + 1):
             ws.cell(row=t, column=c).font = TOTAL_FONT
             ws.cell(row=t, column=c).fill = TOTAL_FILL
+            ws.cell(row=t, column=c).border = TOTAL_BORDER
 
 
 def _n(v: Decimal | None) -> Decimal | None:
@@ -223,6 +227,7 @@ async def excel_report(session: AsyncSession, p: Period) -> bytes:
             MONEY_FMT if c != 12 else INT_FMT)
     for c in range(1, 13):
         ws.cell(row=t, column=c).font, ws.cell(row=t, column=c).fill = TOTAL_FONT, TOTAL_FILL
+        ws.cell(row=t, column=c).border = TOTAL_BORDER
 
     # 3. Расходы по категориям
     ws = _sheet(wb, "Расходы по категориям",
@@ -278,7 +283,7 @@ async def excel_report(session: AsyncSession, p: Period) -> bytes:
                    cd.adjustment, cd.closing])
         for c in range(1, 10):
             cell = ws.cell(row=ws.max_row, column=c)
-            cell.font, cell.fill = TOTAL_FONT, TOTAL_FILL
+            cell.font, cell.fill, cell.border = TOTAL_FONT, TOTAL_FILL, TOTAL_BORDER
             if c >= 3:
                 cell.number_format = MONEY_FMT
 
@@ -322,114 +327,130 @@ async def excel_report(session: AsyncSession, p: Period) -> bytes:
 # ----------------------------------------------------------------- PDF
 
 
-def _register_fonts() -> tuple[str, str]:
-    from pathlib import Path
-
-    import matplotlib
-    from reportlab.pdfbase import pdfmetrics
-    from reportlab.pdfbase.ttfonts import TTFont
-
-    if "DejaVu" in pdfmetrics.getRegisteredFontNames():
-        return "DejaVu", "DejaVu-Bold"
-    base = Path(matplotlib.get_data_path()) / "fonts" / "ttf"
-    pdfmetrics.registerFont(TTFont("DejaVu", str(base / "DejaVuSans.ttf")))
-    pdfmetrics.registerFont(TTFont("DejaVu-Bold", str(base / "DejaVuSans-Bold.ttf")))
-    return "DejaVu", "DejaVu-Bold"
-
-
 async def pdf_report(session: AsyncSession, p: Period) -> bytes:
+    """PDF-отчёт в стиле дизайн-системы: шапка со знаком, линейки вместо сетки, суммы моноширинным
+    справа, итоги под двойной чертой."""
     from reportlab.lib import colors
     from reportlab.lib.pagesizes import A4
     from reportlab.lib.styles import ParagraphStyle
     from reportlab.lib.units import mm
     from reportlab.platypus import Image, PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
-    font, bold = _register_fonts()
-    h1 = ParagraphStyle("h1", fontName=bold, fontSize=16, leading=20, spaceAfter=4)
-    h2 = ParagraphStyle("h2", fontName=bold, fontSize=12, leading=15, spaceBefore=10, spaceAfter=4)
-    body = ParagraphStyle("b", fontName=font, fontSize=9, leading=12)
-    small = ParagraphStyle("s", fontName=font, fontSize=8, leading=10, textColor=colors.HexColor("#666666"))
+    F = brand.reportlab_fonts()
+    C = {k: colors.HexColor(v) for k, v in {
+        "ink": brand.INK, "muted": brand.MUTED, "rule": brand.RULE, "strong": brand.RULE_STRONG,
+        "sunken": brand.SUNKEN, "brand": brand.BRAND, "debit": brand.DEBIT, "credit": brand.CREDIT}.items()}
+    h1 = ParagraphStyle("h1", fontName=F["head"], fontSize=22, leading=26, textColor=C["ink"], spaceAfter=2)
+    h2 = ParagraphStyle("h2", fontName=F["head-semi"], fontSize=13.5, leading=17, textColor=C["ink"],
+                        spaceBefore=12, spaceAfter=5, keepWithNext=1)
+    body = ParagraphStyle("b", fontName=F["body"], fontSize=8.6, leading=11.5, textColor=C["ink"])
+    small = ParagraphStyle("s", fontName=F["body"], fontSize=8.5, leading=11, textColor=C["muted"])
+    W = A4[0] - 30 * mm
 
-    def table(data: list[list], widths: list[float], money_from: int = 1) -> Table:
-        t = Table(data, colWidths=widths, repeatRows=1)
-        t.setStyle(TableStyle([
-            ("FONT", (0, 0), (-1, -1), font, 8.5),
-            ("FONT", (0, 0), (-1, 0), bold, 8.5),
-            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1F3A5F")),
-            ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
-            ("ALIGN", (money_from, 1), (-1, -1), "RIGHT"),
-            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#F4F6F9")]),
-            ("GRID", (0, 0), (-1, -1), 0.25, colors.HexColor("#D0D7E1")),
+    def table(data: list[list], widths: list[float], money_from: int = 1, total: bool = False,
+              mono_size: float = 8.2) -> Table:
+        t = Table(data, colWidths=[w * W / sum(widths) for w in widths], repeatRows=1)
+        st = [
+            ("FONT", (0, 0), (-1, -1), F["body"], 8.4),
+            ("FONT", (money_from, 1), (-1, -1), F["mono"], mono_size),
+            ("FONT", (0, 0), (-1, 0), F["body-bold"], 7.2),
+            ("TEXTCOLOR", (0, 0), (-1, -1), C["ink"]),
+            ("TEXTCOLOR", (0, 0), (-1, 0), C["muted"]),
+            ("BACKGROUND", (0, 0), (-1, 0), C["sunken"]),
+            ("LINEBELOW", (0, 0), (-1, 0), 0.8, C["strong"]),
+            ("LINEBELOW", (0, 1), (-1, -1), 0.4, C["rule"]),
+            ("ALIGN", (money_from, 0), (-1, -1), "RIGHT"),
             ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-        ]))
+            ("TOPPADDING", (0, 0), (-1, -1), 3.2), ("BOTTOMPADDING", (0, 0), (-1, -1), 3.6),
+            ("LEFTPADDING", (0, 0), (-1, -1), 4), ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+        ]
+        if total:  # строка итога: фон и двойная черта сверху
+            st += [("BACKGROUND", (0, -1), (-1, -1), C["sunken"]),
+                   ("LINEABOVE", (0, -1), (-1, -1), 0.6, C["strong"], None, None, None, 2, 1.4),
+                   ("FONT", (0, -1), (money_from - 1, -1), F["body-bold"], 8.4),
+                   ("FONT", (money_from, -1), (-1, -1), F["mono-med"], mono_size)]
+        t.setStyle(TableStyle(st))
         return t
+
+    def head(row: list[str]) -> list[str]:
+        return [x.upper() for x in row]
 
     def m(v: Decimal | None, cur: str) -> str:
         return fmt_money(v, cur) if v else "—"
 
     story: list = [
-        Paragraph(f"{APP_NAME} — Финансовый отчёт", h1),
-        Paragraph(f"Период: {p.title}. Сформирован: {fmt_dt(now())}", small),
-        Spacer(1, 6),
+        Paragraph("Финансовый отчёт", h1),
+        Paragraph(f"{p.title} · сформирован {fmt_dt(now())}", small),
+        Spacer(1, 4),
     ]
     summary = await ledger.period_summary(session, p.start, p.end)
     story.append(Paragraph("Движение денежных средств", h2))
-    data = [["Валюта", "Нач. остаток", "Приход", "Расход", "Переводы ±", "Корректировки", "Кон. остаток"]]
+    data = [head(["Валюта", "Нач. остаток", "Приход", "Расход", "Переводы ±", "Корректировки", "Кон. остаток"])]
     for cur, cd in summary.items():
         data.append([cur, fmt_money(cd.opening, cur), fmt_money(cd.income, cur), fmt_money(cd.expense, cur),
                      fmt_money(cd.transfer_in - cd.transfer_out, cur), fmt_money(cd.adjustment, cur),
                      fmt_money(cd.closing, cur)])
-    story.append(table(data, [18 * mm, 27 * mm, 25 * mm, 25 * mm, 25 * mm, 25 * mm, 30 * mm]))
+    t = table(data, [12, 26, 26, 26, 24, 27, 27], mono_size=7.3)
+    for i, (cur, cd) in enumerate(summary.items(), 1):
+        t.setStyle(TableStyle([("TEXTCOLOR", (2, i), (2, i), C["credit"]), ("TEXTCOLOR", (3, i), (3, i), C["debit"]),
+                               ("FONT", (6, i), (6, i), F["mono-med"], 7.3),
+                               ("TEXTCOLOR", (0, i), (0, i), colors.HexColor(brand.CURRENCY_COLOR[cur])),
+                               ("FONT", (0, i), (0, i), F["body-bold"], 8.4)]))
+    story.append(t)
 
     story.append(Paragraph("Остатки по счетам", h2))
-    data = [["Счёт", "Нач. остаток", "Приход", "Расход", "Кон. остаток", "Факт", "Расхождение"]]
+    data = [head(["Счёт", "Нач. остаток", "Приход", "Расход", "Кон. остаток", "Факт", "Расхождение"])]
     for cur, cd in summary.items():
         for r in cd.accounts:
             data.append([r.account_name, fmt_money(r.opening, cur), fmt_money(r.income, cur),
                          fmt_money(r.expense, cur), fmt_money(r.closing, cur),
                          m(r.closing_actual, cur), m(r.discrepancy, cur)])
-    story.append(table(data, [38 * mm, 25 * mm, 23 * mm, 23 * mm, 26 * mm, 20 * mm, 22 * mm]))
+    story.append(table(data, [30, 26, 26, 26, 26, 22, 22], mono_size=7.3))
 
     story.append(Paragraph("Расходы по категориям", h2))
     tot = await analytics.totals(session, p.start, p.end)
-    data = [["Категория", "Операций", "USD", "Доля", "UZS", "Доля"]]
+    data = [head(["Категория", "Операций", "USD", "Доля", "UZS", "Доля"])]
     for g, name, tt, cnt in await analytics.by_category(session, p.start, p.end):
         label = GROUP_LABEL.get(g, g) if g != "other" else f"Прочие: {name}"
         data.append([label, str(cnt), m(tt.get("USD"), "USD"), analytics.share(tt.get("USD", ZERO), tot.get("USD", ZERO)),
                      m(tt.get("UZS"), "UZS"), analytics.share(tt.get("UZS", ZERO), tot.get("UZS", ZERO))])
-    data.append(["ИТОГО", "", m(tot.get("USD"), "USD"), "", m(tot.get("UZS"), "UZS"), ""])
-    story.append(table(data, [55 * mm, 18 * mm, 28 * mm, 16 * mm, 34 * mm, 16 * mm]))
+    data.append(["Итого", "", m(tot.get("USD"), "USD"), "", m(tot.get("UZS"), "UZS"), ""])
+    story.append(table(data, [55, 16, 28, 14, 34, 14], total=True))
 
     for kind, title in (("partner", "Выплаты партнёрам"), ("employee", "Выплаты сотрудникам"),
                         ("assembler", "Выплаты сборщикам")):
         rows = await analytics.by_person(session, kind, p.start, p.end)
         story.append(Paragraph(title, h2))
         if not rows:
-            story.append(Paragraph("Нет выплат за период.", body))
+            story.append(Paragraph("Нет выплат за период.", small))
             continue
-        data = [["Имя", "Операций", "USD", "UZS"]] + [
+        data = [head(["Имя", "Операций", "USD", "UZS"])] + [
             [n, str(c), m(t.get("USD"), "USD"), m(t.get("UZS"), "UZS")] for n, t, c in rows
         ]
-        story.append(table(data, [70 * mm, 20 * mm, 35 * mm, 40 * mm]))
+        sums = {cur: sum((t.get(cur, ZERO) for _, t, _ in rows), ZERO) for cur in ("USD", "UZS")}
+        data.append(["Итого", str(sum(c for _, _, c in rows)), m(sums["USD"], "USD"), m(sums["UZS"], "UZS")])
+        story.append(table(data, [70, 18, 36, 42], total=True))
 
     drows = await debts.summary(session)
     if drows:
-        story.append(Paragraph("Задолженности партнёрам (на текущую дату)", h2))
-        data = [["Партнёр", "Начислено", "Оплачено", "Остаток долга"]] + [
+        story.append(Paragraph("Задолженности партнёрам на текущую дату", h2))
+        data = [head(["Партнёр", "Начислено", "Оплачено", "Остаток долга"])] + [
             [r.partner.name, fmt_money(r.accrued, r.currency), fmt_money(r.paid, r.currency),
              fmt_money(r.remaining, r.currency)] for r in drows
         ]
-        story.append(table(data, [60 * mm, 35 * mm, 35 * mm, 40 * mm]))
+        story.append(table(data, [60, 35, 35, 40]))
 
     top = await analytics.top_payments(session, p.start, p.end, 10)
     if top:
         story.append(Paragraph("Крупнейшие платежи", h2))
-        data = [["№", "Дата", "Получатель", "Сумма", "Объект / примечание"]]
+        data = [head(["№", "Дата", "Получатель", "Сумма", "Объект / примечание"])]
         for tx in top:
             data.append([str(tx.id), fmt_date(tx.op_date), tx.counterparty or (tx.category.name if tx.category else ""),
                          " + ".join(fmt_money(i.amount, i.currency) for i in tx.items),
                          Paragraph(" · ".join(x for x in (tx.object, tx.note) if x), body)])
-        story.append(table(data, [12 * mm, 20 * mm, 40 * mm, 45 * mm, 53 * mm], money_from=3))
+        t = table(data, [12, 20, 40, 45, 53], money_from=3)
+        t.setStyle(TableStyle([("ALIGN", (4, 0), (4, -1), "LEFT"), ("FONT", (4, 0), (4, 0), F["body-bold"], 7.2)]))
+        story.append(t)
 
     story.append(PageBreak())
     story.append(Paragraph("Графики", h2))
@@ -437,9 +458,8 @@ async def pdf_report(session: AsyncSession, p: Period) -> bytes:
         png = await chart_png(session, kind, p)
         img = Image(io.BytesIO(png))
         ratio = img.imageHeight / img.imageWidth
-        w = 175 * mm
-        img.drawWidth, img.drawHeight = w, min(w * ratio, 230 * mm)
-        if w * ratio > 230 * mm:
+        img.drawWidth, img.drawHeight = W, min(W * ratio, 230 * mm)
+        if W * ratio > 230 * mm:
             img.drawWidth = 230 * mm / ratio
         story.append(img)
         story.append(Spacer(1, 8))
@@ -447,9 +467,10 @@ async def pdf_report(session: AsyncSession, p: Period) -> bytes:
     txs = await transactions.list_transactions(session, p.start, p.end)
     story.append(PageBreak())
     story.append(Paragraph(f"Все операции ({len(txs)})", h2))
-    data = [["№", "Дата", "Тип", "Категория / получатель", "USD", "UZS", "Объект / примечание"]]
-    for tx in sorted(txs, key=lambda t: (t.op_date, t.id)):
-        sign = "−" if tx.type == TxType.EXPENSE else ("+" if tx.type == TxType.INCOME else "⇄")
+    data = [head(["№", "Дата", "Тип", "Категория / получатель", "USD", "UZS", "Объект / примечание"])]
+    colors_rows = []
+    for row_i, tx in enumerate(sorted(txs, key=lambda t: (t.op_date, t.id)), 1):
+        sign = "−" if tx.type == TxType.EXPENSE else ("+" if tx.type == TxType.INCOME else "⇄ ")
         usd = tx.total("USD") if tx.type != TxType.TRANSFER else tx.total("USD", "out") - tx.total("USD", "in")
         uzs = tx.total("UZS") if tx.type != TxType.TRANSFER else tx.total("UZS", "out") - tx.total("UZS", "in")
         who = " / ".join(x for x in ((tx.category.name if tx.category else "Перевод"), tx.counterparty) if x)
@@ -457,20 +478,37 @@ async def pdf_report(session: AsyncSession, p: Period) -> bytes:
                      Paragraph(who, body), f"{sign}{fmt_money(abs(usd), 'USD')}" if usd else "",
                      f"{sign}{fmt_money(abs(uzs), 'UZS')}" if uzs else "",
                      Paragraph(" · ".join(x for x in (tx.object, tx.note) if x), body)])
-    story.append(table(data, [12 * mm, 16 * mm, 16 * mm, 45 * mm, 24 * mm, 30 * mm, 37 * mm], money_from=4))
+        if tx.type in (TxType.EXPENSE, TxType.INCOME):
+            colors_rows.append(("TEXTCOLOR", (4, row_i), (5, row_i),
+                                C["debit"] if tx.type == TxType.EXPENSE else C["credit"]))
+    t = table(data, [11, 15, 15, 45, 24, 30, 38], money_from=4)
+    t.setStyle(TableStyle([("ALIGN", (6, 0), (6, -1), "LEFT"), ("FONT", (6, 0), (6, 0), F["body-bold"], 7.2),
+                           *colors_rows]))
+    story.append(t)
 
-    def footer(canvas, doc):
+    def page(canvas, doc):
         canvas.saveState()
-        canvas.setFont(font, 7.5)
-        canvas.setFillColor(colors.HexColor("#888888"))
-        canvas.drawString(15 * mm, 10 * mm, f"{APP_NAME} · {p.title}")
-        canvas.drawRightString(195 * mm, 10 * mm, f"Стр. {doc.page}")
+        top = A4[1] - 11 * mm
+        brand.draw_mark(canvas, 15 * mm - 12 * 0.36, top, 0.36)
+        canvas.setFont(F["head-semi"], 13)
+        canvas.setFillColor(C["ink"])
+        canvas.drawString(15 * mm + 18, top - 13.5, "Nigget Finance")
+        canvas.setFont(F["body"], 8)
+        canvas.setFillColor(C["muted"])
+        canvas.drawRightString(A4[0] - 15 * mm, top - 13, p.title)
+        canvas.setStrokeColor(C["strong"])
+        canvas.setLineWidth(0.5)
+        for dy in (23, 25):  # двойная черта — мотив знака
+            canvas.line(15 * mm, top - dy, A4[0] - 15 * mm, top - dy)
+        canvas.setFont(F["body"], 7.5)
+        canvas.drawString(15 * mm, 9 * mm, "Nigget Finance · финансовый отчёт")
+        canvas.drawRightString(A4[0] - 15 * mm, 9 * mm, f"стр. {doc.page}")
         canvas.restoreState()
 
     buf = io.BytesIO()
-    doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=15 * mm, rightMargin=15 * mm, topMargin=15 * mm,
+    doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=15 * mm, rightMargin=15 * mm, topMargin=24 * mm,
                             bottomMargin=16 * mm, title=f"{APP_NAME} — отчёт", author=APP_NAME)
-    doc.build(story, onFirstPage=footer, onLaterPages=footer)
+    doc.build(story, onFirstPage=page, onLaterPages=page)
     return buf.getvalue()
 
 
