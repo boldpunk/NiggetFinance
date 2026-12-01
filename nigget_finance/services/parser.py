@@ -504,3 +504,38 @@ def parse_message(
     if draft.group in ("salary",) and draft.object and not draft.note:
         draft.note, draft.object = draft.object, ""
     return draft
+
+
+# ----------------------------------------------------------------- устная речь
+
+SPOKEN_SPLIT = re.compile(
+    r"(?:(?<=[.!?;])\s+)"
+    r"|(?:,?\s+(?:ва\s+|va\s+)?(?:яна|yana|и\s+ещ[её]|а\s+ещ[её]|ещ[её]\s+(?=\d)|потом|затем|кейин|keyin"
+    r"|после\s+этого|шунингдек|также)\s+)",
+    re.IGNORECASE,
+)
+
+
+# связка в начале фразы («Потом 200$ Blum», «Кейин …») — не часть операции
+LEADING_LINK = re.compile(
+    r"^(?:ва\s+|va\s+)?(?:яна|yana|и\s+ещ[её]|а\s+ещ[её]|потом|затем|кейин|keyin|после\s+этого|шунингдек|также)"
+    r"[\s,]+", re.IGNORECASE)
+
+
+def split_spoken(text: str) -> list[str]:
+    """Голосовое с несколькими операциями → список операций.
+    «Охунга 500 доллар бердим, яна Aluframe га 300 доллар» → две строки.
+    Части без суммы приклеиваются к соседней операции."""
+    text = words_to_numbers(text.strip())
+    parts = [LEADING_LINK.sub("", p.strip(" ,.;")) for p in SPOKEN_SPLIT.split(text) if p and p.strip(" ,.;")]
+    parts = [p for p in parts if p]
+    ops: list[str] = []
+    for p in parts:
+        if re.search(r"\d", p) or not ops:
+            ops.append(p)
+        else:
+            ops[-1] += " " + p
+    if len(ops) > 1 and not re.search(r"\d", ops[0]):  # первая часть без суммы — к следующей
+        ops[1] = ops[0] + " " + ops[1]
+        ops = ops[1:]
+    return ops or [text]

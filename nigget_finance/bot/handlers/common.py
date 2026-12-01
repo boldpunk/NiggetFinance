@@ -173,13 +173,16 @@ async def on_voice(message: Message, state: FSMContext, session: AsyncSession, u
         await status.edit_text(f"⚠️ Не удалось распознать голосовое: {h(str(e))[:300]}\nОтправьте операцию текстом.")
         return
     await status.edit_text(f"🎙 Распознано: «<i>{h(text)}</i>»")
+    from ...services.parser import split_spoken
     as_text = message.model_copy(update={"text": text}).as_(bot)
     aw = (await state.get_data()).get("awaiting") or {}
     handler = INPUT_HANDLERS.get(aw.get("kind", ""))
     if handler is not None:
         await handler(as_text, state, session, user, aw)
     else:
-        await start_from_text(as_text, state, session, user, text)
+        # несколько операций в одном голосовом — каждая отдельной строкой
+        await start_from_text(as_text, state, session, user, "\n".join(split_spoken(text)),
+                              attachments=await take_pending_files(state))
 
 
 @fallback.message()

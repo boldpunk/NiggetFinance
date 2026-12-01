@@ -140,3 +140,17 @@ async def test_transcribed_phrases(session, directory):
     d = parse_message("7 445 000 сум месяну за мягкую мебель объект Селхоз", directory)
     assert d.counterparty_name == "Цех мягкой мебели" and d.object == "Селхоз"
     assert d.amounts[0].amount == Decimal("7445000") and d.amounts[0].currency == "UZS"
+
+
+def test_split_spoken():
+    from nigget_finance.services.parser import split_spoken
+
+    assert split_spoken("Охунга 500 доллар бердим, яна Aluframe га 300 доллар") == [
+        "Охунга 500 доллар бердим", "Aluframe га 300 доллар"]
+    assert split_spoken("Пятьсот долларов Охуну зарплата. Потом двести долларов Blum заказ 125. "
+                        "И ещё обед пятьдесят тысяч сум") == [
+        "500 долларов Охуну зарплата", "200 долларов Blum заказ 125", "обед 50000 сум"]
+    # одна операция с двумя валютами и «аванс» без суммы не делятся
+    assert split_spoken("300$ плюс 450 000 сум Aluframe Селхоз") == ["300$ плюс 450 000 сум Aluframe Селхоз"]
+    assert split_spoken("500$ Охун ещё аванс") == ["500$ Охун ещё аванс"]
+    assert split_spoken("1.5 млн сум такси") == ["1500000 сум такси"]

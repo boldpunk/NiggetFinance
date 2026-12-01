@@ -546,3 +546,15 @@ async def test_receipt_photos(bot_env, session, accounts):
     assert "прикреплено к операции" in admin.last_text()
     async with db_session.session_scope() as s:
         assert len((await s.scalars(select(TransactionFile).where(TransactionFile.transaction_id == tx_id))).all()) == 2
+
+
+async def test_voice_with_two_operations(bot_env, session, accounts, monkeypatch):
+    from nigget_finance.services import stt
+
+    async def fake_transcribe(audio, filename="voice.ogg", prompt=""):
+        return "Охунга беш юз доллар ойлик бердим, яна Aluframe га уч юз доллар Селхоз учун"
+
+    monkeypatch.setattr(stt, "transcribe", fake_transcribe)
+    admin = Harness(1)
+    await admin.send_voice()
+    assert any("распознано операций: <b>2</b>" in t for t in admin.texts())
