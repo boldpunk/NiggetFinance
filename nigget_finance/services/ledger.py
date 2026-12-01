@@ -39,6 +39,7 @@ class AccountDay:
     adjustment: Decimal = ZERO  # корректировки ручным вводом остатка внутри периода
     transfer_in: Decimal = ZERO
     transfer_out: Decimal = ZERO
+    kind: str = "cash"
 
     @property
     def closing(self) -> Decimal:
@@ -199,7 +200,7 @@ async def period_summary(session: AsyncSession, start: date, end: date) -> dict[
             continue
         row = AccountDay(
             acc.id, acc.name, acc.currency, opening, mv.income, mv.expense, manual, actual.get(acc.id),
-            transfer_in=mv.transfer_in, transfer_out=mv.transfer_out,
+            transfer_in=mv.transfer_in, transfer_out=mv.transfer_out, kind=acc.kind,
         )
         out.setdefault(acc.currency, CurrencyDay(acc.currency)).accounts.append(row)
     # корректировки ручным вводом остатка внутри периода

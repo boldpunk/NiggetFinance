@@ -47,6 +47,8 @@ class Directory:
     partners: list[DirEntry] = field(default_factory=list)
     categories: list[CategoryEntry] = field(default_factory=list)
     accounts: list[AccountEntry] = field(default_factory=list)
+    # подотчётные счета: только для отображения, в выбор счёта не попадают
+    hidden_accounts: list[AccountEntry] = field(default_factory=list)
 
     def people(self, kind: str) -> list[DirEntry]:
         return {"employee": self.employees, "assembler": self.assemblers, "partner": self.partners}[kind]
@@ -55,7 +57,7 @@ class Directory:
         return next((c for c in self.categories if c.id == cid), None)
 
     def account(self, aid: int | None) -> AccountEntry | None:
-        return next((a for a in self.accounts if a.id == aid), None)
+        return next((a for a in [*self.accounts, *self.hidden_accounts] if a.id == aid), None)
 
     def categories_of(self, group: str) -> list[CategoryEntry]:
         return [c for c in self.categories if c.group == group]

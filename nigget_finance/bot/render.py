@@ -35,7 +35,12 @@ def draft_card(
         src = directory.account(d.from_account_id)
         dst = directory.account(d.to_account_id)
         a = d.amounts[0]
-        lines.append("Тип: Перевод между счетами")
+        if dst and dst.kind == "advance":
+            lines.append("Тип: <b>Выдача под отчёт</b> (не расход — деньги остаются у компании)")
+        elif src and src.kind == "advance":
+            lines.append("Тип: <b>Возврат из подотчёта</b>")
+        else:
+            lines.append("Тип: Перевод между счетами")
         lines.append(f"Со счёта: {h(src.name if src else '?')} — {fmt_money(a.amount, a.currency or 'USD')}")
         if dst and d.to_amount is not None:
             lines.append(f"На счёт: {h(dst.name)} — {fmt_money(d.to_amount, dst.currency)}")
@@ -58,7 +63,8 @@ def draft_card(
             acc = directory.account(a.account_id)
             cur = a.currency or "?"
             amount = fmt_money(a.amount, a.currency) if a.currency else fmt_number(a.amount)
-            lines.append(f"{cur}: <b>{amount}</b>" + (f" — {h(acc.name)}" if acc else ""))
+            lines.append(f"{cur}: <b>{amount}</b>" + (f" — {h(acc.name)}" if acc else "")
+                         + (" <i>(из подотчёта)</i>" if acc and acc.kind == "advance" else ""))
     if d.object:
         lines.append(f"Объект: {h(d.object)}")
     if d.note:

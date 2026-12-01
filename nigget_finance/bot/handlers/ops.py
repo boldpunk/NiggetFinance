@@ -97,6 +97,33 @@ async def show_draft(
 # ----------------------------------------------------------------- ввод текста
 
 
+ADVANCE_RX = re.compile(r"под\s*отч[её]т|подотч[её]т|hisobot\s*uchun|ҳисобот\s*учун|хисобот\s*учун", re.IGNORECASE)
+
+
+async def _issue_from_text(message: Message, state: FSMContext, session: AsyncSession, user: User, text: str,
+                           directory) -> bool:
+    """«Выдал Охуну 2 млн сум под отчёт» → черновик выдачи под отчёт. False — не похоже, обработать как обычно."""
+    from ...services import advances
+
+    d = parse_message(ADVANCE_RX.sub(" ", text), directory)
+    if len(d.amounts) != 1 or not d.amounts[0].currency:
+        return False
+    if d.counterparty_kind in ("employee", "assembler") and d.counterparty_id:
+        a = d.amounts[0]
+        try:
+            draft = await advances.issue_draft(session, d.counterparty_kind, d.counterparty_id, a.amount, a.currency,
+                                               user, a.account_hint)
+        except ValueError as e:
+            await message.answer(f"⚠️ {e}")
+            return True
+        await session.commit()
+        await show_draft(message, state, session, f"a{message.message_id}", draft, await load_directory(session))
+        return True
+    await message.answer("💼 Похоже на выдачу под отчёт, но я не понял, кому. Выберите человека:",
+                         reply_markup=kb([[("➕ Выдать под отчёт", "advgive:0")]]))
+    return True
+
+
 def split_operations(text: str) -> list[str]:
     """Многострочное сообщение: каждая строка с суммой — отдельная операция.
     Строки без цифр приклеиваются к предыдущей (как продолжение/примечание)."""
@@ -121,6 +148,9 @@ async def start_from_text(
     """preset_object — объект по умолчанию (оплата из карточки объекта); advance_accounts — {валюта: счёт}
     подотчёта (сотрудник отчитывается); attachments — фото чеков, которые прикрепятся к операции."""
     directory = await load_directory(session)
+    if not advance_accounts and ADVANCE_RX.search(text) and await _issue_from_text(message, state, session, user,
+                                                                                   text, directory):
+        return
     parts = split_operations(text)
     shown = 0
     for i, part in enumerate(parts):
@@ -139,8 +169,13 @@ async def start_from_text(
         if preset_object and not d.object:
             d.object = preset_object
         if advance_accounts:
+            missing = [a.currency for a in d.amounts if a.currency and a.currency not in advance_accounts]
+            if missing:
+                await message.answer(f"⚠️ «{h(part)}»: под отчёт не выдавали {', '.join(sorted(set(missing)))}. "
+                                     "Укажите сумму в валюте подотчёта.")
+                continue
             for a in d.amounts:
-                if a.currency and a.currency in advance_accounts:
+                if a.currency in advance_accounts:
                     a.account_id = advance_accounts[a.currency]
                     a.account_hint = None
         if attachments and i == 0:

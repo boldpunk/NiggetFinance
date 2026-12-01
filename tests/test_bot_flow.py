@@ -453,3 +453,53 @@ async def test_owner_notifications(bot_env, session, accounts):
     await scheduler.weekly_report()
     docs = [c for c in owner.session.calls[before:] if type(c).__name__ == "SendDocument"]
     assert {c.chat_id for c in docs} == {1, 4} and "Отчёт за неделю" in docs[0].caption
+
+
+async def test_advance_flow(bot_env, session, accounts):
+    """Выдали Охуну 2 млн под отчёт → он отчитался о 1,5 млн расходов → вернул остаток."""
+    admin = Harness(1)
+    await admin.send("🔓 Открыть кассу")
+    await admin.click("✍️ Ввести остатки")
+    await admin.send("1 000")
+    await admin.send("10 000 000")
+    await admin.click("Пропустить")
+    await admin.click("Пропустить")
+    await admin.send("500$ Охун — зарплата")           # Охун появляется в справочнике
+    await admin.click("✅ Подтвердить")
+    # выдача текстом
+    await admin.send("Охуну 2 000 000 сум под отчёт")
+    assert "Выдача под отчёт" in admin.last_text()
+    await admin.click("✅ Подтвердить")
+    await admin.send("💼 Подотчёт")
+    assert "Охун" in admin.last_text() and "2 000 000 сум" in admin.last_text()
+    key = admin.find("adv:", "Охун").split(":", 1)[1]
+    # отчёт о расходах — две строки, списание с подотчёта
+    await admin.press(f"advrep:{key}")
+    await admin.send("1 200 000 сум Aluframe — Селхоз\n300 000 сум такси")
+    assert any("из подотчёта" in t for t in admin.texts()[-4:])
+    await admin.press(admin.find("dall:"))
+    assert "Сохранено операций: <b>2</b>" in admin.last_text()
+    # возврат остатка
+    await admin.press(f"advret:{key}")
+    await admin.click("Весь остаток")
+    assert "Возврат из подотчёта" in admin.last_text()
+    await admin.click("✅ Подтвердить")
+
+    async with db_session.session_scope() as s:
+        from nigget_finance.services import advances, analytics
+
+        hl = (await advances.holders(s))[0]
+        assert hl.balance == {"UZS": Decimal("0")}
+        bal = await ledger.current_balances(s, today())
+        assert bal[accounts["Наличные UZS"].id] == Decimal("10000000") - 2000000 + 500000
+        # выдача и возврат — не расходы; расходы — только то, о чём отчитался
+        assert (await analytics.totals(s, today(), today()))["UZS"] == Decimal("1500000")
+    await admin.send("💰 Остаток кассы")
+    assert "В кассе" not in admin.last_text()  # на руках ничего не осталось — отдельной строки нет
+    # выдача кнопкой, в другой валюте — отдельный подотчётный счёт
+    await admin.press(f"advgp:{key}")
+    await admin.send("100$")
+    assert "Выдача под отчёт" in admin.last_text() and "Подотчёт · Охун (USD)" in admin.last_text()
+    await admin.click("✅ Подтвердить")
+    await admin.send("💰 Остаток кассы")
+    assert "на руках у Охун: 100 $" in admin.last_text()

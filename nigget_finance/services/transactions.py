@@ -61,6 +61,8 @@ async def load_directory(session: AsyncSession) -> Directory:
         partners=entries(par),
         categories=[CategoryEntry(c.id, c.group, c.name, c.keyword_list) for c in cats],
         accounts=[AccountEntry(a.id, a.name, a.currency, a.kind, a.is_default) for a in accs],
+        hidden_accounts=[AccountEntry(a.id, a.name, a.currency, a.kind, False) for a in (
+            await session.scalars(select(Account).where(Account.kind == "advance"))).all()],
     )
 
 
