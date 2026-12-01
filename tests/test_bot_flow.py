@@ -353,3 +353,24 @@ async def test_voice_message(bot_env, session, accounts, monkeypatch):
     monkeypatch.setattr(stt, "transcribe", no_key)
     await admin.send_voice()
     assert "OPENAI_API_KEY" in admin.last_text()
+
+
+async def test_drafts_survive_restart(bot_env, session):
+    """Черновик хранится в PostgreSQL: новый экземпляр хранилища (перезапуск бота) видит его."""
+    from aiogram.fsm.storage.base import StorageKey
+
+    from nigget_finance.bot.storage import PostgresStorage
+
+    admin = Harness(1)
+    await admin.send("300$ + 450 000 сум Aluframe — Селхоз")
+    ok = admin.button("⚠️ Подтвердить")  # касса пуста — с предупреждением о минусе
+    key = StorageKey(bot_id=42, chat_id=1, user_id=1)
+    fresh = PostgresStorage()  # как после перезапуска: памяти нет, только база
+    drafts = (await fresh.get_data(key)).get("drafts") or {}
+    did = ok.split(":", 1)[1]
+    assert did in drafts and drafts[did]["counterparty_name"] == "Aluframe"
+    await fresh.set_state(key, None)
+    assert await fresh.get_state(key) is None
+    # подтверждение после «перезапуска» сохраняет операцию
+    await admin.press(ok)
+    assert "Сохранено" in admin.last_text()
