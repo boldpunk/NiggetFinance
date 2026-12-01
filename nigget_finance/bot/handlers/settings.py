@@ -202,13 +202,15 @@ async def cb_settings(cb: CallbackQuery, state: FSMContext, session: AsyncSessio
         lines.append("\nДля восстановления отправьте файл .dump с подписью /restore")
         return await reply(cb, "\n".join(lines), kb([[("💾 Создать сейчас", "set:backup_now")], [("⬅️", "set:home")]]))
     if action == "backup_now":
-        await cb.answer("Создаю копию…")
+        await cb.answer("Создаю и проверяю копию…")
+        from ..scheduler import backup_and_verify
+
         try:
-            path = await backup.make_backup()
+            path, note = await backup_and_verify()
         except (backup.BackupError, FileNotFoundError) as e:
             return await cb.message.answer(f"⚠️ Ошибка резервного копирования: {h(str(e))}")  # type: ignore[union-attr]
-        await audit.log(session, user.id, "backup", "database", None, after={"file": path.name})
-        await cb.message.answer_document(FSInputFile(path), caption=f"💾 Резервная копия {path.name}")  # type: ignore[union-attr]
+        await audit.log(session, user.id, "backup", "database", None, after={"file": path.name, "check": note})  # type: ignore[attr-defined]
+        await cb.message.answer_document(FSInputFile(path), caption=f"💾 Резервная копия {path.name}\n{note}")  # type: ignore[union-attr, attr-defined, arg-type]
         return
     if action == "restore_ok":
         data = await state.get_data()

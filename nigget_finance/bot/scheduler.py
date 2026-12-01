@@ -72,9 +72,24 @@ async def remind_close() -> None:
                     [("🔒 Закрыть без сверки", f"cash:close:{today().isoformat()}")]]))
 
 
+async def backup_and_verify() -> tuple[object, str]:
+    """Копия + проверка восстановлением во временную базу. Возвращает (путь, текст результата проверки)."""
+    path = await backup.make_backup()
+    try:
+        result = await backup.verify_backup(path)
+        note = result.summary()
+        log.info("Проверка резервной копии %s: %s", path.name, note)
+        if not result.ok:
+            log.warning("Расхождение при проверке копии: restored=%s live=%s", result.restored, result.live)
+    except Exception as e:  # noqa: BLE001
+        log.exception("Резервная копия создана, но проверка восстановления не прошла")
+        note = f"⚠️ Копия создана, но проверка восстановления не прошла: {str(e)[:300]}"
+    return path, note
+
+
 async def daily_backup() -> None:
     try:
-        path = await backup.make_backup()
+        path, note = await backup_and_verify()
     except Exception as e:  # noqa: BLE001
         log.exception("Ошибка резервного копирования")
         await _send(await _recipients((Role.ADMIN,)), f"⚠️ Ошибка автоматического резервного копирования: {e}")
@@ -82,7 +97,8 @@ async def daily_backup() -> None:
     assert _bot is not None
     for cid in await _recipients((Role.ADMIN,)):
         try:
-            await _bot.send_document(cid, FSInputFile(path), caption=f"💾 Автоматическая резервная копия {path.name}",
+            await _bot.send_document(cid, FSInputFile(path),  # type: ignore[arg-type]
+                                     caption=f"💾 Автоматическая резервная копия {path.name}\n{note}",  # type: ignore[attr-defined]
                                      disable_notification=True)
         except Exception as e:  # noqa: BLE001
             log.warning("Не удалось отправить копию %s: %s", cid, e)

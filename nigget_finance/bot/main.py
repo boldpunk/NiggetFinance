@@ -10,7 +10,6 @@ from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.enums import ParseMode
-from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import BotCommand
 
 from ..config import get_settings
@@ -19,6 +18,7 @@ from ..db.session import init_engine, session_scope
 from . import scheduler
 from .handlers import cash, common, directories, ops, reports, settings
 from .middlewares import AuthSessionMiddleware
+from .storage import PostgresStorage
 
 COMMANDS = [
     BotCommand(command="start", description="Главное меню"),
@@ -57,7 +57,7 @@ def make_session() -> AiohttpSession:
 
 
 def build_dispatcher() -> Dispatcher:
-    dp = Dispatcher(storage=MemoryStorage())
+    dp = Dispatcher(storage=PostgresStorage())
     mw = AuthSessionMiddleware()
     dp.message.outer_middleware(mw)
     dp.callback_query.outer_middleware(mw)
@@ -78,6 +78,9 @@ async def main() -> None:
     await bot.set_my_commands(COMMANDS)
     dp = build_dispatcher()
     await scheduler.start(bot)
+    if os.environ.get("VERIFY_BACKUP_ON_START") == "1":
+        # разовая проверка резервного копирования на сервере (результат — в логе)
+        asyncio.get_running_loop().create_task(scheduler.backup_and_verify())
     logging.info("Nigget Finance запущен")
     await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
 
