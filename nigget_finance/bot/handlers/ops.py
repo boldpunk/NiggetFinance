@@ -251,7 +251,16 @@ async def input_new_op(message: Message, state: FSMContext, session: AsyncSessio
                           forced_type=aw.get("forced_type"), forced_group=aw.get("forced_group"),
                           forced_category_id=aw.get("forced_category_id"), op_date=op_date,
                           backdated=bool(aw.get("backdated")), preset_object=aw.get("preset_object"),
-                          advance_accounts=aw.get("advance_accounts"), attachments=aw.get("attachments"))
+                          advance_accounts=aw.get("advance_accounts"),
+                          attachments=aw.get("attachments") or await _pending_files(state))
+
+
+async def _pending_files(state: FSMContext) -> list[dict] | None:
+    data = await state.get_data()
+    files = data.get("pending_files") or None
+    if files:
+        await state.update_data(pending_files=[])
+    return files
 
 
 # ----------------------------------------------------------------- задним числом
@@ -559,6 +568,13 @@ async def cb_draft_accrual_set(cb: CallbackQuery, state: FSMContext, session: As
 
 def tx_buttons(tx: Transaction, user: User):
     rows = [[("📜 История изменений", f"tx:hist:{tx.id}")]]
+    files_row = []
+    if tx.files:
+        files_row.append((f"📎 Фото ({len(tx.files)})", f"tx:files:{tx.id}"))
+    if tx.status == TxStatus.ACTIVE and can_write(user):
+        files_row.append(("📎 Прикрепить фото", f"tx:attach:{tx.id}"))
+    if files_row:
+        rows.append(files_row)
     if tx.status == TxStatus.ACTIVE and can_write(user):
         rows.insert(0, [("✏️ Изменить", f"tx:ed:{tx.id}"), ("❌ Отменить", f"tx:cx:{tx.id}")])
         if tx.type == "expense" and tx.partner_id and not tx.accrual_id:
@@ -591,6 +607,20 @@ async def cb_tx(cb: CallbackQuery, state: FSMContext, session: AsyncSession, use
         return await show_tx(cb, session, user, tx_id, edit=True)
     if action == "hist":
         return await reply(cb, await tx_history(session, tx_id), kb([[("⬅️ К операции", f"tx:show:{tx_id}")]]))
+    if action == "files":
+        await cb.answer()
+        for f in tx.files:
+            caption = f"📎 Операция #{tx.id}"
+            if f.kind == "photo":
+                await cb.message.answer_photo(f.file_id, caption=caption)  # type: ignore[union-attr]
+            else:
+                await cb.message.answer_document(f.file_id, caption=caption)  # type: ignore[union-attr]
+        return
+    if action == "attach":
+        if not can_write(user):
+            return await deny(cb)
+        await expect(state, "attach_file", tx_id=tx.id)
+        return await reply(cb, f"Отправьте фото чека или накладной для операции #{tx.id}.", edit=False)
     if not can_write(user):
         return await deny(cb)
     if action in ("ed", "cx", "link"):

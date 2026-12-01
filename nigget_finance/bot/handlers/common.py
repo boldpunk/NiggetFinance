@@ -74,12 +74,80 @@ async def on_waiting_text(message: Message, state: FSMContext, session: AsyncSes
     await handler(message, state, session, user, aw)
 
 
+async def take_pending_files(state: FSMContext) -> list[dict] | None:
+    """Фото без подписи, присланные до текста операции, — прикрепятся к ней."""
+    data = await state.get_data()
+    files = data.get("pending_files") or None
+    if files:
+        await state.update_data(pending_files=[])
+    return files
+
+
 @fallback.message(F.text, ~F.text.startswith("/"))
 async def on_text(message: Message, state: FSMContext, session: AsyncSession, user: User) -> None:
     if not can_write(user):
         await message.answer("У вас доступ только для просмотра отчётов и остатков.")
         return
-    await start_from_text(message, state, session, user, message.text or "")
+    await start_from_text(message, state, session, user, message.text or "",
+                          attachments=await take_pending_files(state))
+
+
+def _file_of(message: Message) -> dict | None:
+    if message.photo:
+        p = message.photo[-1]  # самый крупный размер
+        return {"file_id": p.file_id, "file_unique_id": p.file_unique_id, "kind": "photo"}
+    doc = message.document
+    if doc and ((doc.mime_type or "").startswith("image/") or doc.mime_type == "application/pdf"):
+        return {"file_id": doc.file_id, "file_unique_id": doc.file_unique_id, "kind": "document"}
+    return None
+
+
+@fallback.message(F.photo | F.document)
+async def on_photo(message: Message, state: FSMContext, session: AsyncSession, user: User) -> None:
+    """Фото чека: с подписью — операция по подписи с прикреплённым фото; без подписи — ждём текст операции."""
+    f = _file_of(message)
+    if f is None:
+        return await message.answer("Принимаю фото и PDF чеков. Другие файлы бот не обрабатывает.")
+    if not can_write(user):
+        return await message.answer("У вас доступ только для просмотра отчётов и остатков.")
+    data = await state.get_data()
+    aw = data.get("awaiting") or {}
+    if aw.get("kind") == "attach_file":  # прикрепить к уже сохранённой операции
+        from ...db.models import Transaction, TransactionFile
+        from ...services import audit
+
+        tx = await session.get(Transaction, aw["tx_id"])
+        if tx is None:
+            await stop_expect(state)
+            return await message.answer("Операция не найдена.")
+        tx.files.append(TransactionFile(file_id=f["file_id"], file_unique_id=f["file_unique_id"], kind=f["kind"],
+                                        author_id=user.id))
+        await session.flush()
+        await audit.log(session, user.id, "attach_file", "transaction", tx.id, after={"kind": f["kind"]})
+        await stop_expect(state)
+        return await message.answer(f"📎 Фото прикреплено к операции #{tx.id} (всего {len(tx.files)}).")
+    groups = dict(data.get("media_groups") or {})
+    if message.caption:
+        await start_from_text(message, state, session, user, message.caption, attachments=[f])
+        if message.media_group_id:
+            groups[message.media_group_id] = str(message.message_id)
+            await state.update_data(media_groups=dict(list(groups.items())[-10:]))
+        return
+    if message.media_group_id and message.media_group_id in groups:  # остальные фото альбома — к той же операции
+        from ..flow import get_draft, put_draft
+
+        did = groups[message.media_group_id]
+        d = await get_draft(state, did)
+        if d is not None:
+            d.attachments.append(f)
+            await put_draft(state, did, d)
+            return
+    pending = list(data.get("pending_files") or []) + [f]
+    await state.update_data(pending_files=pending[-10:])
+    if len(pending) == 1:
+        await message.answer("📎 Фото получено. Напишите операцию (например <code>450 000 сум Aluframe — Селхоз</code>) "
+                             "— фото прикрепится к ней. Чтобы прикрепить к уже записанной операции, откройте её "
+                             "(<code>/op_123</code>) и нажмите «📎 Прикрепить фото».")
 
 
 @fallback.message(F.voice | F.audio | F.video_note)

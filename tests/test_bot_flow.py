@@ -46,7 +46,7 @@ class FakeSession(BaseSession):
             from aiogram.types import File
 
             return File(file_id=method.file_id, file_unique_id="u", file_size=4, file_path="voice/file.oga")
-        if name in ("SendMessage", "EditMessageText", "SendDocument", "SendPhoto"):
+        if name in ("SendMessage", "EditMessageText", "SendDocument", "SendPhoto", "SendMediaGroup"):
             return Message(message_id=next(_ids), date=datetime.now(), chat=Chat(id=method.chat_id or 1, type="private"),
                            text=getattr(method, "text", None) or getattr(method, "caption", None)).as_(bot)
         return True
@@ -106,6 +106,15 @@ class Harness:
 
         msg = Message(message_id=next(_ids), date=datetime.now(), chat=self.chat, from_user=self.user,
                       voice=Voice(file_id="v1", file_unique_id="v1u", duration=3))
+        await self.dp.feed_update(self.bot, Update(update_id=next(_ids), message=msg))
+
+    async def send_photo(self, caption: str | None = None, uid: str = "p1", group: str | None = None) -> None:
+        from aiogram.types import PhotoSize
+
+        msg = Message(message_id=next(_ids), date=datetime.now(), chat=self.chat, from_user=self.user,
+                      photo=[PhotoSize(file_id=f"small-{uid}", file_unique_id=f"s{uid}", width=90, height=90),
+                             PhotoSize(file_id=f"big-{uid}", file_unique_id=uid, width=1280, height=960)],
+                      caption=caption, media_group_id=group)
         await self.dp.feed_update(self.bot, Update(update_id=next(_ids), message=msg))
 
     async def press(self, data: str) -> None:
@@ -503,3 +512,37 @@ async def test_advance_flow(bot_env, session, accounts):
     await admin.click("✅ Подтвердить")
     await admin.send("💰 Остаток кассы")
     assert "на руках у Охун: 100 $" in admin.last_text()
+
+
+async def test_receipt_photos(bot_env, session, accounts):
+    from nigget_finance.db.models import TransactionFile
+
+    admin = Harness(1)
+    # фото с подписью — операция с прикреплённым фото
+    await admin.send_photo("450 000 сум Aluframe — Селхоз", uid="a")
+    assert "📎 Прикреплено фото: 1" in admin.last_text()
+    await admin.click("⚠️ Подтвердить")
+    # альбом: второе фото без подписи — к той же операции (до подтверждения)
+    await admin.send_photo("300$ Blum", uid="b", group="g1")
+    await admin.send_photo(None, uid="c", group="g1")
+    await admin.press(admin.find("dok:"))
+    # фото без подписи, потом текст
+    await admin.send_photo(None, uid="d")
+    assert "Фото получено" in admin.last_text()
+    await admin.send("50 000 сум обед")
+    assert "📎 Прикреплено фото: 1" in admin.last_text()
+    await admin.click("⚠️ Подтвердить")
+    async with db_session.session_scope() as s:
+        files = (await s.scalars(select(TransactionFile).order_by(TransactionFile.id))).all()
+        assert [f.file_id for f in files] == ["big-a", "big-b", "big-c", "big-d"]
+        tx_id = files[0].transaction_id
+    # открыть фото из карточки и прикрепить ещё одно к сохранённой операции
+    await admin.send(f"/op_{tx_id}")
+    assert "📎 Фото чеков: 1" in admin.last_text()
+    await admin.press(f"tx:files:{tx_id}")
+    assert any(type(c).__name__ == "SendPhoto" and c.photo == "big-a" for c in admin.session.calls)
+    await admin.press(f"tx:attach:{tx_id}")
+    await admin.send_photo(None, uid="e")
+    assert "прикреплено к операции" in admin.last_text()
+    async with db_session.session_scope() as s:
+        assert len((await s.scalars(select(TransactionFile).where(TransactionFile.transaction_id == tx_id))).all()) == 2

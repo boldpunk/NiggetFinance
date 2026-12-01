@@ -73,6 +73,8 @@ def draft_card(
     lines.append(f"Дата: {fmt_date(day)}" + (" <i>(задним числом)</i>" if day < today() or d.is_backdated else ""))
     if accrual_text:
         lines.append(f"🔗 Зачёт в долг: {accrual_text}")
+    if d.attachments:
+        lines.append(f"📎 Прикреплено фото: {len(d.attachments)}")
     warns = []
     if day_closed:
         warns.append("⚠️ День закрыт — операция будет записана задним числом с пересчётом остатков.")
@@ -119,6 +121,8 @@ def tx_card(tx: Transaction) -> str:
         lines.append(f"Отменена: {fmt_dt(tx.cancelled_at) if tx.cancelled_at else ''}. Причина: {h(tx.cancel_reason)}")
     if tx.raw_text:
         lines.append(f"Исходный текст: <i>{h(tx.raw_text[:200])}</i>")
+    if tx.files:
+        lines.append(f"📎 Фото чеков: {len(tx.files)}")
     return "\n".join(lines)
 
 
