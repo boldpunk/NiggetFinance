@@ -51,6 +51,7 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "alert_usd": "1000",
     "alert_uzs": "10000000",
     "weekly_report_time": "21:00",
+    "auto_rate": "1",
 }
 
 

@@ -79,6 +79,17 @@ async def remind_client_debts() -> None:
     await _send(await _recipients((Role.ADMIN,)), "\n".join(lines), kb(buttons))
 
 
+async def update_rate() -> None:
+    """Утром: курс ЦБ Узбекистана (если автокурс включён)."""
+    from ..services import rates
+
+    try:
+        async with session_scope() as s:
+            await rates.update_from_cbu(s)
+    except Exception as e:  # noqa: BLE001 — не мешаем остальной работе бота
+        log.warning("Не удалось загрузить курс ЦБ: %s", e)
+
+
 async def weekly_report() -> None:
     """Воскресенье: PDF за неделю (понедельник–воскресенье) — администраторам."""
     from ..services import exports
@@ -150,6 +161,8 @@ async def reschedule() -> None:
     _scheduler.remove_all_jobs()
     _scheduler.add_job(remind_open, CronTrigger(hour=open_t.hour, minute=open_t.minute, timezone=tz), id="open")
     _scheduler.add_job(remind_close, CronTrigger(hour=close_t.hour, minute=close_t.minute, timezone=tz), id="close")
+    _scheduler.add_job(update_rate, CronTrigger(hour=8, minute=55, timezone=tz), id="rate")
+    _scheduler.add_job(update_rate, "date", run_date=now() + timedelta(seconds=20), id="rate_start")
     _scheduler.add_job(weekly_report, CronTrigger(day_of_week="sun", hour=weekly_t.hour, minute=weekly_t.minute,
                                                   timezone=tz), id="weekly")
     _scheduler.add_job(remind_client_debts, CronTrigger(hour=open_t.hour, minute=open_t.minute, timezone=tz),

@@ -51,7 +51,7 @@ async def show_settings(event, user: User) -> None:
 async def cb_settings(cb: CallbackQuery, state: FSMContext, session: AsyncSession, user: User, bot: Bot) -> None:
     parts = cb.data.split(":")  # type: ignore[union-attr]
     action = parts[1]
-    admin_only = {"users", "notify", "backup", "audit", "rate_set", "acc_add", "acc_toggle", "acc_default", "cat_add",
+    admin_only = {"users", "notify", "backup", "audit", "rate_set", "rate_cbu", "rate_auto", "acc_add", "acc_toggle", "acc_default", "cat_add",
                   "cat_toggle", "user_role", "user_toggle", "user_add", "notify_set", "backup_now", "restore",
                   "restore_ok", "acc_card"}
     if action in admin_only and not is_admin(user):
@@ -65,9 +65,34 @@ async def cb_settings(cb: CallbackQuery, state: FSMContext, session: AsyncSessio
                                                                        ExchangeRate.id.desc()).limit(10))).all()
         lines = ["💱 <b>Курс валют</b> (сум за 1 $)", "Используется только для отображения общего эквивалента. "
                  "Исторические операции не пересчитываются.", ""]
-        lines += [f"• {fmt_date(r.effective_date)}: {fmt_number(r.rate)}" for r in rates] or ["Курс не задан."]
-        rows = [[("✏️ Задать курс", "set:rate_set")]] if is_admin(user) else []
+        lines += [f"• {fmt_date(r.effective_date)}: {fmt_number(r.rate)}" + (" — ЦБ" if r.author_id is None else " — вручную")
+                  for r in rates] or ["Курс не задан."]
+        from ...services import rates as rates_srv
+
+        auto = await rates_srv.auto_enabled(session)
+        lines += ["", "Автоматически каждое утро с сайта ЦБ Узбекистана (cbu.uz): " + ("<b>включено</b>" if auto else "выключено")]
+        rows = []
+        if is_admin(user):
+            rows = [[("🔄 Загрузить курс ЦБ сейчас", "set:rate_cbu")],
+                    [("Выключить автокурс" if auto else "Включить автокурс", "set:rate_auto"),
+                     ("✏️ Задать вручную", "set:rate_set")]]
         return await reply(cb, "\n".join(lines), kb(rows + [[("⬅️", "set:home")]]))
+    if action == "rate_cbu":
+        from ...services import rates as rates_srv
+
+        try:
+            r = await rates_srv.update_from_cbu(session, force=True)
+        except Exception as e:  # noqa: BLE001 — сеть, сайт ЦБ недоступен
+            return await cb.answer(f"Не удалось получить курс ЦБ: {str(e)[:150]}", show_alert=True)
+        await session.commit()
+        await cb.answer("Курс обновлён" if r else "Курс ЦБ на сегодня уже загружен")
+        return await cb_settings_redirect(cb, state, session, user, bot, "rate")
+    if action == "rate_auto":
+        from ...services import rates as rates_srv
+
+        await cfg.set_value(session, "auto_rate", "0" if await rates_srv.auto_enabled(session) else "1")
+        await session.commit()
+        return await cb_settings_redirect(cb, state, session, user, bot, "rate")
     if action == "rate_set":
         await expect(state, "rate_input")
         return await reply(cb, "Введите курс: сколько сум за 1 $ (например <code>12 800</code>):", edit=False)
