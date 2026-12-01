@@ -74,6 +74,8 @@ class TxDraft:
     duplicate_ok: bool = False
     # подсказки для клиента
     hint_text: str = ""
+    # фото чеков: [{"file_id", "file_unique_id", "kind"}]
+    attachments: list = field(default_factory=list)
 
     # --- сериализация для хранилища FSM ---
     def to_dict(self) -> dict[str, Any]:

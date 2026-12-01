@@ -115,8 +115,11 @@ def split_operations(text: str) -> list[str]:
 async def start_from_text(
     message: Message, state: FSMContext, session: AsyncSession, user: User, text: str,
     *, forced_type: str | None = None, forced_group: str | None = None, forced_category_id: int | None = None,
-    op_date=None, backdated: bool = False,
+    op_date=None, backdated: bool = False, preset_object: str | None = None,
+    advance_accounts: dict[str, int] | None = None, attachments: list[dict] | None = None,
 ) -> None:
+    """preset_object — объект по умолчанию (оплата из карточки объекта); advance_accounts — {валюта: счёт}
+    подотчёта (сотрудник отчитывается); attachments — фото чеков, которые прикрепятся к операции."""
     directory = await load_directory(session)
     parts = split_operations(text)
     shown = 0
@@ -133,6 +136,15 @@ async def start_from_text(
             else:
                 await message.answer(f"🤔 Строка «{h(part)}»: не нашёл сумму, пропускаю.")
             continue
+        if preset_object and not d.object:
+            d.object = preset_object
+        if advance_accounts:
+            for a in d.amounts:
+                if a.currency and a.currency in advance_accounts:
+                    a.account_id = advance_accounts[a.currency]
+                    a.account_hint = None
+        if attachments and i == 0:
+            d.attachments = list(attachments)
         d.source_chat_id = message.chat.id
         d.source_message_id = message.message_id
         d.source_line = i
@@ -203,7 +215,8 @@ async def input_new_op(message: Message, state: FSMContext, session: AsyncSessio
     await start_from_text(message, state, session, user, message.text or "",
                           forced_type=aw.get("forced_type"), forced_group=aw.get("forced_group"),
                           forced_category_id=aw.get("forced_category_id"), op_date=op_date,
-                          backdated=bool(aw.get("backdated")))
+                          backdated=bool(aw.get("backdated")), preset_object=aw.get("preset_object"),
+                          advance_accounts=aw.get("advance_accounts"), attachments=aw.get("attachments"))
 
 
 # ----------------------------------------------------------------- задним числом

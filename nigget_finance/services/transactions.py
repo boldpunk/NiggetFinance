@@ -22,7 +22,9 @@ from ..db.models import (
     TransactionItem,
     TxStatus,
     TxType,
+    TransactionFile,
     User,
+    WorkObject,
 )
 from ..money import ZERO, q
 from ..timeutil import now, today
@@ -49,7 +51,9 @@ async def load_directory(session: AsyncSession) -> Directory:
         await session.scalars(select(Category).where(Category.is_active.is_(True)).order_by(Category.sort, Category.id))
     ).all()
     accs = (
-        await session.scalars(select(Account).where(Account.is_active.is_(True)).order_by(Account.sort, Account.id))
+        await session.scalars(
+            select(Account).where(Account.is_active.is_(True), Account.kind != "advance").order_by(Account.sort, Account.id)
+        )
     ).all()
     return Directory(
         employees=entries(emp),
@@ -204,6 +208,21 @@ async def _resolve_category(session: AsyncSession, d: TxDraft) -> int | None:
     return None
 
 
+async def ensure_object(session: AsyncSession, name: str, user: User | None) -> WorkObject | None:
+    """Находит объект по названию (без учёта регистра) или создаёт новый."""
+    name = " ".join((name or "").split())[:300]
+    if not name:
+        return None
+    obj = await session.scalar(select(WorkObject).where(func.lower(WorkObject.name) == name.lower()))
+    if obj is None:
+        obj = WorkObject(name=name, author_id=user.id if user else None)
+        session.add(obj)
+        await session.flush()
+        await audit.log(session, user.id if user else None, "create", "object", obj.id, after={"name": name},
+                        reason="Добавлен автоматически при записи операции")
+    return obj
+
+
 async def _accounts_by_id(session: AsyncSession, ids: set[int]) -> dict[int, Account]:
     rows = (await session.scalars(select(Account).where(Account.id.in_(ids)))).all() if ids else []
     return {a.id: a for a in rows}
@@ -283,6 +302,7 @@ async def save_draft(session: AsyncSession, d: TxDraft, user: User) -> tuple[Tra
         op_date=op_day,
         category_id=await _resolve_category(session, d) if d.type != TxType.TRANSFER else None,
         object=(d.object or "")[:300],
+        object_id=(obj.id if (obj := await ensure_object(session, d.object, user)) else None),
         note=d.note or "",
         exchange_rate=d.exchange_rate,
         is_backdated=d.is_backdated or op_day < today(),
@@ -296,6 +316,9 @@ async def save_draft(session: AsyncSession, d: TxDraft, user: User) -> tuple[Tra
     if d.counterparty_kind and d.counterparty_id:
         setattr(tx, PERSON_FIELD[d.counterparty_kind], d.counterparty_id)
     tx.items = await _build_items(session, d)
+    for f in d.attachments or []:
+        tx.files.append(TransactionFile(file_id=f["file_id"], file_unique_id=f.get("file_unique_id", ""),
+                                        kind=f.get("kind", "photo"), author_id=user.id))
     session.add(tx)
     await session.flush()
     await session.refresh(tx)
@@ -372,6 +395,8 @@ async def update_from_draft(session: AsyncSession, tx: Transaction, d: TxDraft, 
     if d.counterparty_kind and d.counterparty_id:
         setattr(tx, PERSON_FIELD[d.counterparty_kind], d.counterparty_id)
     tx.object = (d.object or "")[:300]
+    obj = await ensure_object(session, d.object, user)
+    tx.object_id = obj.id if obj else None
     tx.note = d.note or ""
     tx.exchange_rate = d.exchange_rate
     tx.accrual_id = d.accrual_id

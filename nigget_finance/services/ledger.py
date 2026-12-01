@@ -67,11 +67,20 @@ class CurrencyDay:
         return self.opening + self.income - self.expense + self.transfer_in - self.transfer_out + self.adjustment
 
 
-async def active_accounts(session: AsyncSession, include_inactive: bool = False) -> list[Account]:
+async def active_accounts(
+    session: AsyncSession, include_inactive: bool = False, exclude_advance: bool = False
+) -> list[Account]:
     stmt = select(Account).order_by(Account.sort, Account.id)
     if not include_inactive:
         stmt = stmt.where(Account.is_active.is_(True))
+    if exclude_advance:
+        stmt = stmt.where(Account.kind != "advance")
     return list((await session.scalars(stmt)).all())
+
+
+async def cash_accounts(session: AsyncSession) -> list[Account]:
+    """Счета компании, которые пересчитываются в кассе (без подотчёта сотрудников)."""
+    return await active_accounts(session, exclude_advance=True)
 
 
 async def _anchors(session: AsyncSession, day: date) -> dict[int, DailyBalance]:

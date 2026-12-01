@@ -27,7 +27,8 @@ DEFAULT_CATEGORIES: list[tuple[CategoryGroup, str, str, int]] = [
     (CategoryGroup.OTHER, "Комиссии", "комиссия,комиссию,комиссии,процент банка,обналичка", 43),
     (CategoryGroup.OTHER, "Возвраты", "возврат клиенту,вернули клиенту", 44),
     (CategoryGroup.OTHER, "Прочее", "прочее,разное", 49),
-    (CategoryGroup.INCOME, "Пополнение кассы", "пополнение,пополнил,пополнила,пополнили,внесение,внесли,предоплата клиента,оплата клиента,от клиента", 50),
+    (CategoryGroup.INCOME, "Оплата клиента", "оплата клиента,от клиента,клиент,клиента,клиентдан,мижоз,мижоздан,mijoz,предоплата клиента,доплата клиента", 49),
+    (CategoryGroup.INCOME, "Пополнение кассы", "пополнение,пополнил,пополнила,пополнили,внесение,внесли", 50),
     (CategoryGroup.INCOME, "Возврат от партнёра", "", 51),
     (CategoryGroup.INCOME, "Возврат от сотрудника", "", 52),
     (CategoryGroup.INCOME, "Прочие поступления", "", 59),
@@ -66,6 +67,13 @@ async def seed(session: AsyncSession, admin_ids: list[int] | None = None) -> Non
         exists = await session.scalar(select(Category.id).where(Category.group == group, Category.name == name))
         if not exists:
             session.add(Category(group=group, name=name, keywords=keywords, is_system=True, sort=sort))
+    # слова про клиента раньше были у «Пополнения кассы» — теперь это «Оплата клиента»
+    topup = await session.scalar(select(Category).where(Category.group == CategoryGroup.INCOME,
+                                                        Category.name == "Пополнение кассы"))
+    if topup is not None:
+        kws = [k for k in topup.keyword_list if k not in ("предоплата клиента", "оплата клиента", "от клиента")]
+        if kws != topup.keyword_list:
+            topup.keywords = ",".join(kws)
 
     has_accounts = await session.scalar(select(func.count(Account.id)))
     if not has_accounts:

@@ -374,3 +374,41 @@ async def test_drafts_survive_restart(bot_env, session):
     # подтверждение после «перезапуска» сохраняет операцию
     await admin.press(ok)
     assert "Сохранено" in admin.last_text()
+
+
+async def test_objects_flow(bot_env, session, accounts):
+    admin = Harness(1)
+    await admin.send("300$ + 450 000 сум Aluframe — Селхоз")
+    await admin.click("⚠️ Подтвердить")
+    await admin.send("🏗 Объекты")
+    assert "Селхоз" in admin.last_text() and "маржа" in admin.last_text()
+    oid = admin.find("obj:", "Селхоз").split(":")[1]
+    await admin.press(f"obj:{oid}")
+    assert "Расходы" in admin.last_text()
+    # договор, клиент и срок
+    await admin.press(f"objed:{oid}:contract")
+    await admin.send("1000$ + 5 000 000 сум")
+    await admin.press(f"objed:{oid}:client")
+    await admin.send("Ахмад ака, +998 90 123 45 67")
+    await admin.press(f"objed:{oid}:due")
+    await admin.send("01.01.2020")
+    card = admin.last_text()
+    assert "Ахмад ака" in card and "Клиент должен: <b>1 000 $</b>" in card and "срок оплаты прошёл" in card
+    # оплата от клиента из карточки — объект подставляется сам
+    await admin.press(f"objpay:{oid}")
+    await admin.send("400$")
+    assert "Оплата клиента" in admin.last_text() and "Объект: Селхоз" in admin.last_text()
+    await admin.click("✅ Подтвердить")
+    await admin.press(f"obj:{oid}")
+    assert "Клиент должен: <b>600 $</b>" in admin.last_text() and "Маржа: +100 $" in admin.last_text()
+    await admin.press("objdebts:0")
+    assert "Селхоз" in admin.last_text() and "просрочено" in admin.last_text()
+    await admin.press("anp:obj:month")
+    assert "Объекты за период" in admin.last_text()
+    # утреннее напоминание о просроченной оплате
+    from nigget_finance.bot import scheduler
+
+    scheduler._bot = admin.bot
+    before = len(admin.session.calls)
+    await scheduler.remind_client_debts()
+    assert any("Пора забрать оплату" in (getattr(c, "text", "") or "") for c in admin.session.calls[before:])

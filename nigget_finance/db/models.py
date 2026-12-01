@@ -86,6 +86,7 @@ class AccountKind(StrEnum):
     CARD = "card"
     BANK = "bank"
     OTHER = "other"
+    ADVANCE = "advance"  # подотчёт: деньги на руках у сотрудника
 
 
 ACCOUNT_KIND_LABEL = {
@@ -93,6 +94,7 @@ ACCOUNT_KIND_LABEL = {
     AccountKind.CARD: "Карта",
     AccountKind.BANK: "Банковский счёт",
     AccountKind.OTHER: "Другое",
+    AccountKind.ADVANCE: "Подотчёт",
 }
 
 
@@ -176,11 +178,18 @@ class Account(TimestampMixin, Base):
     is_default: Mapped[bool] = mapped_column(Boolean, default=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     sort: Mapped[int] = mapped_column(Integer, default=100)
+    # для подотчётного счёта: чьи это деньги (employee / assembler)
+    holder_kind: Mapped[str | None] = mapped_column(String(20))
+    holder_id: Mapped[int | None] = mapped_column(Integer)
 
     __table_args__ = (
         CheckConstraint("currency in ('USD','UZS')", name="ck_accounts_currency"),
-        CheckConstraint("kind in ('cash','card','bank','other')", name="ck_accounts_kind"),
+        CheckConstraint("kind in ('cash','card','bank','other','advance')", name="ck_accounts_kind"),
     )
+
+    @property
+    def is_advance(self) -> bool:
+        return self.kind == AccountKind.ADVANCE
 
 
 class PartnerAccrual(TimestampMixin, Base):
@@ -209,6 +218,31 @@ class PartnerAccrual(TimestampMixin, Base):
     )
 
 
+class WorkObject(TimestampMixin, Base):
+    """Объект / заказ: доходы и расходы по нему, договор с клиентом и его долг."""
+
+    __tablename__ = "objects"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(300))
+    client_name: Mapped[str] = mapped_column(String(200), default="")
+    client_phone: Mapped[str] = mapped_column(String(50), default="")
+    contract_usd: Mapped[Decimal | None] = mapped_column(MONEY)
+    contract_uzs: Mapped[Decimal | None] = mapped_column(MONEY)
+    due_date: Mapped[date | None] = mapped_column(Date)
+    status: Mapped[str] = mapped_column(String(20), default="active")
+    note: Mapped[str] = mapped_column(Text, default="")
+    author_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+
+    __table_args__ = (
+        Index("ux_objects_name", text("lower(name)"), unique=True),
+        CheckConstraint("status in ('active','closed')", name="ck_objects_status"),
+    )
+
+    def contract(self, currency: str) -> Decimal | None:
+        return self.contract_usd if currency == "USD" else self.contract_uzs
+
+
 class Transaction(TimestampMixin, Base):
     __tablename__ = "transactions"
 
@@ -222,6 +256,7 @@ class Transaction(TimestampMixin, Base):
     partner_id: Mapped[int | None] = mapped_column(ForeignKey("partners.id"), index=True)
     accrual_id: Mapped[int | None] = mapped_column(ForeignKey("partner_accruals.id"), index=True)
     object: Mapped[str] = mapped_column(String(300), default="")
+    object_id: Mapped[int | None] = mapped_column(ForeignKey("objects.id"), index=True)
     note: Mapped[str] = mapped_column(Text, default="")
     exchange_rate: Mapped[Decimal | None] = mapped_column(RATE)
     is_backdated: Mapped[bool] = mapped_column(Boolean, default=False)
@@ -246,6 +281,9 @@ class Transaction(TimestampMixin, Base):
     assembler: Mapped[Assembler | None] = relationship(lazy="joined")
     partner: Mapped[Partner | None] = relationship(lazy="joined")
     author: Mapped[User | None] = relationship(foreign_keys=[author_id], lazy="joined")
+    files: Mapped[list[TransactionFile]] = relationship(
+        back_populates="transaction", cascade="all, delete-orphan", lazy="selectin", order_by="TransactionFile.id"
+    )
 
     __table_args__ = (
         UniqueConstraint("source_chat_id", "source_message_id", "source_line", name="ux_transactions_source_message"),
@@ -378,3 +416,39 @@ class FsmState(Base):
     data: Mapped[dict] = mapped_column(JSONB, default=dict, server_default=text("'{}'::jsonb"))
     updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), server_default=func.now(),
                                                         onupdate=func.now())
+
+
+class TransactionFile(TimestampMixin, Base):
+    """Фото чека или накладной, прикреплённое к операции (хранится в Telegram по file_id)."""
+
+    __tablename__ = "transaction_files"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    transaction_id: Mapped[int] = mapped_column(ForeignKey("transactions.id", ondelete="CASCADE"), index=True)
+    file_id: Mapped[str] = mapped_column(String(300))
+    file_unique_id: Mapped[str] = mapped_column(String(100), default="")
+    kind: Mapped[str] = mapped_column(String(20), default="photo")
+    author_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+
+    transaction: Mapped[Transaction] = relationship(back_populates="files")
+
+
+class RecurringPayment(TimestampMixin, Base):
+    """Регулярный платёж: аренда, зарплата по графику. Бот напоминает в нужный день и готовит операцию."""
+
+    __tablename__ = "recurring_payments"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    title: Mapped[str] = mapped_column(String(200))
+    template: Mapped[str] = mapped_column(Text)  # текст операции, как его пишут боту
+    day_of_month: Mapped[int | None] = mapped_column(Integer)  # 1–31 (если в месяце меньше дней — последний день)
+    weekday: Mapped[int | None] = mapped_column(Integer)  # 0 = понедельник … 6 = воскресенье
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    last_fired_on: Mapped[date | None] = mapped_column(Date)
+    author_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+
+    __table_args__ = (
+        CheckConstraint("(day_of_month is null) <> (weekday is null)", name="ck_recurring_schedule"),
+        CheckConstraint("day_of_month is null or day_of_month between 1 and 31", name="ck_recurring_day"),
+        CheckConstraint("weekday is null or weekday between 0 and 6", name="ck_recurring_weekday"),
+    )

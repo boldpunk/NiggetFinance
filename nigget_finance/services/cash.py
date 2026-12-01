@@ -64,7 +64,7 @@ async def open_day(
         raise TxError("Введённый остаток отличается от расчётного — укажите причину корректировки.")
     first_time = not await has_history(session, day)
     expected = await ledger.opening_balances_expected(session, day)
-    accounts = await ledger.active_accounts(session)
+    accounts = await ledger.cash_accounts(session)
     rows = []
     for acc in accounts:
         exp = expected.get(acc.id, ZERO)
@@ -136,7 +136,7 @@ async def close_day(
     if cd is None:
         cd = await open_day(session, day, user, None)
     closing = await ledger.current_balances(session, day)
-    for acc in await ledger.active_accounts(session):
+    for acc in await ledger.cash_accounts(session):
         row = await session.scalar(select(DailyBalance).where(DailyBalance.day == day, DailyBalance.account_id == acc.id))
         if row is None:
             expected = (await ledger.opening_balances_expected(session, day)).get(acc.id, ZERO)

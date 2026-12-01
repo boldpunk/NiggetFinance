@@ -61,6 +61,24 @@ async def remind_open(repeat: bool = False) -> None:
                     [("✍️ Ввести остатки", f"cash:enter:{today().isoformat()}")]]))
 
 
+async def remind_client_debts() -> None:
+    """Утром: объекты, по которым прошёл срок оплаты, а клиент ещё должен."""
+    from ..money import fmt_money
+    from ..services import objects
+
+    async with session_scope() as s:
+        rows = await objects.overdue(s, today())
+        if not rows:
+            return
+        lines = ["💰 <b>Пора забрать оплату у клиентов</b>", ""]
+        for f in rows:
+            debt = " + ".join(fmt_money(d, c) for c in ("USD", "UZS") if (d := f.client_debt(c)) and d > 0)
+            client = f" ({f.obj.client_name})" if f.obj.client_name else ""
+            lines.append(f"• {f.obj.name}{client}: {debt} — срок был {fmt_date(f.obj.due_date)}")
+        buttons = [[(f.obj.name[:40], f"obj:{f.obj.id}")] for f in rows[:10]]
+    await _send(await _recipients((Role.ADMIN,)), "\n".join(lines), kb(buttons))
+
+
 async def remind_close() -> None:
     async with session_scope() as s:
         cd = await get_cash_day(s, today())
@@ -116,6 +134,8 @@ async def reschedule() -> None:
     _scheduler.remove_all_jobs()
     _scheduler.add_job(remind_open, CronTrigger(hour=open_t.hour, minute=open_t.minute, timezone=tz), id="open")
     _scheduler.add_job(remind_close, CronTrigger(hour=close_t.hour, minute=close_t.minute, timezone=tz), id="close")
+    _scheduler.add_job(remind_client_debts, CronTrigger(hour=open_t.hour, minute=open_t.minute, timezone=tz),
+                       id="client_debts")
     _scheduler.add_job(daily_backup, CronTrigger(hour=backup_t.hour, minute=backup_t.minute, timezone=tz), id="backup")
     if repeat > 0:
         first = datetime.combine(today(), open_t, tzinfo=tz) + timedelta(minutes=repeat)

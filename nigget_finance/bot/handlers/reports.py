@@ -138,7 +138,8 @@ async def menu_analytics(message: Message, state: FSMContext) -> None:
     await message.answer("📈 <b>Аналитика</b>", reply_markup=grid([
         ("🗂 По категориям", "an:cat"), ("🤝 По партнёрам", "an:par"),
         ("👷 По сотрудникам", "an:emp"), ("🔧 По сборщикам", "an:asm"),
-        ("📊 Графики", "an:charts"), ("💳 Задолженности", "debt:list"),
+        ("🏗 По объектам", "an:obj"), ("💰 Долги клиентов", "objdebts:0"),
+        ("📊 Графики", "an:charts"), ("💳 Долги партнёрам", "debt:list"),
     ], 2))
 
 
@@ -159,6 +160,10 @@ async def cb_analytics_period(cb: CallbackQuery, state: FSMContext, session: Asy
 
 
 async def send_analytics(event, session: AsyncSession, kind: str, p: Period) -> None:
+    if kind == "obj":
+        from .objects import objects_report_text
+
+        return await _send_long(event, await objects_report_text(session, p), export_kb(p))
     lines: list[str] = []
     tot = await analytics.totals(session, p.start, p.end)
     if kind == "cat":
