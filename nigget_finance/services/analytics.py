@@ -385,9 +385,18 @@ async def balances_text(session: AsyncSession, day: date) -> str:
     for cur, cd in summary.items():
         lines.append("")
         lines.append(f"<b>{cur}</b>")
-        for row in cd.accounts:
+        cash_rows = [r for r in cd.accounts if r.kind != "advance"]
+        adv_rows = [r for r in cd.accounts if r.kind == "advance" and r.closing != 0]
+        for row in cash_rows:
             warn = " ⚠️" if row.closing < 0 else ""
             lines.append(f"• {escape(row.account_name)}: <b>{fmt_money(row.closing, cur)}</b>{warn}")
+        if adv_rows:
+            in_cash = sum((r.closing for r in cash_rows), ZERO)
+            lines.append(f"В кассе и на счетах: <b>{fmt_money(in_cash, cur)}</b>")
+            for row in adv_rows:
+                name = row.account_name.replace("Подотчёт · ", "").rsplit(" (", 1)[0]
+                warn = " ⚠️ перерасход" if row.closing < 0 else ""
+                lines.append(f"💼 на руках у {escape(name)}: {fmt_money(row.closing, cur)}{warn}")
         lines.append(f"Итого {cur}: <b>{fmt_money(cd.closing, cur)}</b>")
         totals_[cur] = cd.closing
     if rate:

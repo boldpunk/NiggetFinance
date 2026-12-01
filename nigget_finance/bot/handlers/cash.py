@@ -39,7 +39,7 @@ async def open_prompt(event: Message | CallbackQuery, session: AsyncSession, day
         await reply(event, f"Касса на {fmt_date(day)} уже {status}.\n\n" + await analytics.balances_text(session, day))
         return
     expected = await ledger.opening_balances_expected(session, day)
-    accounts = await ledger.active_accounts(session)
+    accounts = await ledger.cash_accounts(session)
     lines = [f"🔓 <b>Открытие кассы на {fmt_date(day)}</b>", "", "Расчётный остаток (перенос с предыдущего дня):"]
     for a in accounts:
         lines.append(f"• {h(a.name)}: {fmt_money(expected.get(a.id, ZERO), a.currency)}")
@@ -60,7 +60,7 @@ async def menu_open(message: Message, state: FSMContext, session: AsyncSession, 
 
 async def _ask_next_account(event, state: FSMContext, session: AsyncSession, user: User, mode: str, day: date,
                             values: dict[str, str]) -> None:
-    accounts = await ledger.active_accounts(session)
+    accounts = await ledger.cash_accounts(session)
     pending = [a for a in accounts if str(a.id) not in values]
     if not pending:
         await stop_expect(state)
@@ -109,6 +109,9 @@ async def cb_cash(cb: CallbackQuery, state: FSMContext, session: AsyncSession, u
         await reply(cb, parts[0])
         for p in parts[1:]:
             await cb.message.answer(p)  # type: ignore[union-attr]
+        from .. import notify
+
+        await notify.on_day_closed(cb.bot, session, user, text)  # type: ignore[arg-type]
     elif action == "reopen":
         if not is_admin(user):
             return await deny(cb)
@@ -219,7 +222,7 @@ async def _close_confirm(event, state: FSMContext, session: AsyncSession, day: d
     await state.update_data(close_actual={day.isoformat(): actual})
     calc = await ledger.current_balances(session, day)
     lines = [f"🔒 <b>Закрытие дня {fmt_date(day)}</b>", ""]
-    accounts = {a.id: a for a in await ledger.active_accounts(session)}
+    accounts = {a.id: a for a in await ledger.cash_accounts(session)}
     for aid, a in accounts.items():
         c = calc.get(aid, ZERO)
         if str(aid) in actual:
@@ -286,7 +289,7 @@ async def cb_correction(cb: CallbackQuery, state: FSMContext, session: AsyncSess
         return await deny(cb)
     parts = cb.data.split(":")  # type: ignore[union-attr]
     if parts[1] == "start":
-        accounts = await ledger.active_accounts(session)
+        accounts = await ledger.cash_accounts(session)
         return await reply(cb, "Корректировка начального остатка сегодняшнего дня.\nВыберите счёт:",
                            grid([(a.name, f"corr:acc:{a.id}") for a in accounts], 1), edit=False)
     acc = await session.get(Account, int(parts[2]))
@@ -327,7 +330,7 @@ async def cb_transfer(cb: CallbackQuery, state: FSMContext, session: AsyncSessio
     if not can_write(user):
         return await deny(cb)
     parts = cb.data.split(":")  # type: ignore[union-attr]
-    accounts = await ledger.active_accounts(session)
+    accounts = await ledger.cash_accounts(session)
     balances = await ledger.latest_balances(session, today())
     if parts[1] == "start":
         return await reply(cb, "🔁 <b>Перевод между счетами</b>\nПеревод не является доходом или расходом.\n\nСо счёта:",

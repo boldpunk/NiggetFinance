@@ -97,6 +97,33 @@ async def show_draft(
 # ----------------------------------------------------------------- ввод текста
 
 
+ADVANCE_RX = re.compile(r"под\s*отч[её]т|подотч[её]т|hisobot\s*uchun|ҳисобот\s*учун|хисобот\s*учун", re.IGNORECASE)
+
+
+async def _issue_from_text(message: Message, state: FSMContext, session: AsyncSession, user: User, text: str,
+                           directory) -> bool:
+    """«Выдал Охуну 2 млн сум под отчёт» → черновик выдачи под отчёт. False — не похоже, обработать как обычно."""
+    from ...services import advances
+
+    d = parse_message(ADVANCE_RX.sub(" ", text), directory)
+    if len(d.amounts) != 1 or not d.amounts[0].currency:
+        return False
+    if d.counterparty_kind in ("employee", "assembler") and d.counterparty_id:
+        a = d.amounts[0]
+        try:
+            draft = await advances.issue_draft(session, d.counterparty_kind, d.counterparty_id, a.amount, a.currency,
+                                               user, a.account_hint)
+        except ValueError as e:
+            await message.answer(f"⚠️ {e}")
+            return True
+        await session.commit()
+        await show_draft(message, state, session, f"a{message.message_id}", draft, await load_directory(session))
+        return True
+    await message.answer("💼 Похоже на выдачу под отчёт, но я не понял, кому. Выберите человека:",
+                         reply_markup=kb([[("➕ Выдать под отчёт", "advgive:0")]]))
+    return True
+
+
 def split_operations(text: str) -> list[str]:
     """Многострочное сообщение: каждая строка с суммой — отдельная операция.
     Строки без цифр приклеиваются к предыдущей (как продолжение/примечание)."""
@@ -115,9 +142,15 @@ def split_operations(text: str) -> list[str]:
 async def start_from_text(
     message: Message, state: FSMContext, session: AsyncSession, user: User, text: str,
     *, forced_type: str | None = None, forced_group: str | None = None, forced_category_id: int | None = None,
-    op_date=None, backdated: bool = False,
+    op_date=None, backdated: bool = False, preset_object: str | None = None,
+    advance_accounts: dict[str, int] | None = None, attachments: list[dict] | None = None,
 ) -> None:
+    """preset_object — объект по умолчанию (оплата из карточки объекта); advance_accounts — {валюта: счёт}
+    подотчёта (сотрудник отчитывается); attachments — фото чеков, которые прикрепятся к операции."""
     directory = await load_directory(session)
+    if not advance_accounts and ADVANCE_RX.search(text) and await _issue_from_text(message, state, session, user,
+                                                                                   text, directory):
+        return
     parts = split_operations(text)
     shown = 0
     for i, part in enumerate(parts):
@@ -133,6 +166,20 @@ async def start_from_text(
             else:
                 await message.answer(f"🤔 Строка «{h(part)}»: не нашёл сумму, пропускаю.")
             continue
+        if preset_object and not d.object:
+            d.object = preset_object
+        if advance_accounts:
+            missing = [a.currency for a in d.amounts if a.currency and a.currency not in advance_accounts]
+            if missing:
+                await message.answer(f"⚠️ «{h(part)}»: под отчёт не выдавали {', '.join(sorted(set(missing)))}. "
+                                     "Укажите сумму в валюте подотчёта.")
+                continue
+            for a in d.amounts:
+                if a.currency in advance_accounts:
+                    a.account_id = advance_accounts[a.currency]
+                    a.account_hint = None
+        if attachments and i == 0:
+            d.attachments = list(attachments)
         d.source_chat_id = message.chat.id
         d.source_message_id = message.message_id
         d.source_line = i
@@ -203,7 +250,17 @@ async def input_new_op(message: Message, state: FSMContext, session: AsyncSessio
     await start_from_text(message, state, session, user, message.text or "",
                           forced_type=aw.get("forced_type"), forced_group=aw.get("forced_group"),
                           forced_category_id=aw.get("forced_category_id"), op_date=op_date,
-                          backdated=bool(aw.get("backdated")))
+                          backdated=bool(aw.get("backdated")), preset_object=aw.get("preset_object"),
+                          advance_accounts=aw.get("advance_accounts"),
+                          attachments=aw.get("attachments") or await _pending_files(state))
+
+
+async def _pending_files(state: FSMContext) -> list[dict] | None:
+    data = await state.get_data()
+    files = data.get("pending_files") or None
+    if files:
+        await state.update_data(pending_files=[])
+    return files
 
 
 # ----------------------------------------------------------------- задним числом
@@ -293,7 +350,8 @@ async def cb_draft_show(cb: CallbackQuery, state: FSMContext, session: AsyncSess
     await show_draft(cb, state, session, did, d)
 
 
-async def _commit_draft(session: AsyncSession, user: User, d: TxDraft) -> tuple[Transaction, str]:
+async def _commit_draft(session: AsyncSession, user: User, d: TxDraft) -> tuple[Transaction, str, str]:
+    """Сохраняет черновик. Возвращает (операция, текст, что произошло: created / updated / existing)."""
     if d.edit_tx_id:
         tx = await session.get(Transaction, d.edit_tx_id)
         if tx is None:
@@ -302,9 +360,20 @@ async def _commit_draft(session: AsyncSession, user: User, d: TxDraft) -> tuple[
         if not ok:
             raise TxError(why)
         tx = await update_from_draft(session, tx, d, user)
-        return tx, f"✅ Операция #{tx.id} изменена (версия {tx.version})."
+        return tx, f"✅ Операция #{tx.id} изменена (версия {tx.version}).", "updated"
     tx, created = await save_draft(session, d, user)
-    return tx, (f"✅ Сохранено. Операция #{tx.id}." if created else f"ℹ️ Эта операция уже сохранена ранее: #{tx.id}.")
+    if created:
+        return tx, f"✅ Сохранено. Операция #{tx.id}.", "created"
+    return tx, f"ℹ️ Эта операция уже сохранена ранее: #{tx.id}.", "existing"
+
+
+async def _notify(cb: CallbackQuery, session: AsyncSession, user: User, tx: Transaction, what: str) -> None:
+    from .. import notify
+
+    if what == "created":
+        await notify.on_saved(cb.bot, session, tx, user)  # type: ignore[arg-type]
+    elif what == "updated":
+        await notify.on_changed(cb.bot, session, tx, user, "update")  # type: ignore[arg-type]
 
 
 @router.callback_query(F.data.startswith("dok:"))
@@ -318,9 +387,10 @@ async def cb_draft_confirm(cb: CallbackQuery, state: FSMContext, session: AsyncS
     directory = await load_directory(session)
     if next_question(d, directory) is not None:
         return await show_draft(cb, state, session, did, d, directory)
-    tx, head = await _commit_draft(session, user, d)
+    tx, head, what = await _commit_draft(session, user, d)
     await session.commit()
     await drop_draft(state, did)
+    await _notify(cb, session, user, tx, what)
     balances = await ledger.latest_balances(session, today())
     lines = [head, "", tx_line(tx)]
     lines.append("")
@@ -352,9 +422,10 @@ async def cb_draft_confirm_all(cb: CallbackQuery, state: FSMContext, session: As
                 or await find_duplicates(session, d) or await is_day_closed(session, d.op_date or today())):
             pending.append(d)
             continue
-        tx, _ = await _commit_draft(session, user, d)
+        tx, _, what = await _commit_draft(session, user, d)
         await session.commit()
         await drop_draft(state, did)
+        await _notify(cb, session, user, tx, what)
         saved.append(tx)
     lines = [f"✅ Сохранено операций: <b>{len(saved)}</b>"] + [tx_line(tx) for tx in saved]
     if pending:
@@ -497,6 +568,13 @@ async def cb_draft_accrual_set(cb: CallbackQuery, state: FSMContext, session: As
 
 def tx_buttons(tx: Transaction, user: User):
     rows = [[("📜 История изменений", f"tx:hist:{tx.id}")]]
+    files_row = []
+    if tx.files:
+        files_row.append((f"📎 Фото ({len(tx.files)})", f"tx:files:{tx.id}"))
+    if tx.status == TxStatus.ACTIVE and can_write(user):
+        files_row.append(("📎 Прикрепить фото", f"tx:attach:{tx.id}"))
+    if files_row:
+        rows.append(files_row)
     if tx.status == TxStatus.ACTIVE and can_write(user):
         rows.insert(0, [("✏️ Изменить", f"tx:ed:{tx.id}"), ("❌ Отменить", f"tx:cx:{tx.id}")])
         if tx.type == "expense" and tx.partner_id and not tx.accrual_id:
@@ -529,6 +607,20 @@ async def cb_tx(cb: CallbackQuery, state: FSMContext, session: AsyncSession, use
         return await show_tx(cb, session, user, tx_id, edit=True)
     if action == "hist":
         return await reply(cb, await tx_history(session, tx_id), kb([[("⬅️ К операции", f"tx:show:{tx_id}")]]))
+    if action == "files":
+        await cb.answer()
+        for f in tx.files:
+            caption = f"📎 Операция #{tx.id}"
+            if f.kind == "photo":
+                await cb.message.answer_photo(f.file_id, caption=caption)  # type: ignore[union-attr]
+            else:
+                await cb.message.answer_document(f.file_id, caption=caption)  # type: ignore[union-attr]
+        return
+    if action == "attach":
+        if not can_write(user):
+            return await deny(cb)
+        await expect(state, "attach_file", tx_id=tx.id)
+        return await reply(cb, f"Отправьте фото чека или накладной для операции #{tx.id}.", edit=False)
     if not can_write(user):
         return await deny(cb)
     if action in ("ed", "cx", "link"):
@@ -577,4 +669,8 @@ async def input_cancel_reason(message: Message, state: FSMContext, session: Asyn
     if not ok:
         return await message.answer(f"⛔ {why}")
     await cancel_transaction(session, tx, user, message.text or "")
+    await session.commit()
     await message.answer(f"❌ Операция #{tx.id} отменена. Остатки пересчитаны, история сохранена.")
+    from .. import notify
+
+    await notify.on_changed(message.bot, session, tx, user, "cancel", message.text or "")  # type: ignore[arg-type]

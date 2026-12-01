@@ -39,6 +39,7 @@ class AccountDay:
     adjustment: Decimal = ZERO  # корректировки ручным вводом остатка внутри периода
     transfer_in: Decimal = ZERO
     transfer_out: Decimal = ZERO
+    kind: str = "cash"
 
     @property
     def closing(self) -> Decimal:
@@ -67,11 +68,20 @@ class CurrencyDay:
         return self.opening + self.income - self.expense + self.transfer_in - self.transfer_out + self.adjustment
 
 
-async def active_accounts(session: AsyncSession, include_inactive: bool = False) -> list[Account]:
+async def active_accounts(
+    session: AsyncSession, include_inactive: bool = False, exclude_advance: bool = False
+) -> list[Account]:
     stmt = select(Account).order_by(Account.sort, Account.id)
     if not include_inactive:
         stmt = stmt.where(Account.is_active.is_(True))
+    if exclude_advance:
+        stmt = stmt.where(Account.kind != "advance")
     return list((await session.scalars(stmt)).all())
+
+
+async def cash_accounts(session: AsyncSession) -> list[Account]:
+    """Счета компании, которые пересчитываются в кассе (без подотчёта сотрудников)."""
+    return await active_accounts(session, exclude_advance=True)
 
 
 async def _anchors(session: AsyncSession, day: date) -> dict[int, DailyBalance]:
@@ -190,7 +200,7 @@ async def period_summary(session: AsyncSession, start: date, end: date) -> dict[
             continue
         row = AccountDay(
             acc.id, acc.name, acc.currency, opening, mv.income, mv.expense, manual, actual.get(acc.id),
-            transfer_in=mv.transfer_in, transfer_out=mv.transfer_out,
+            transfer_in=mv.transfer_in, transfer_out=mv.transfer_out, kind=acc.kind,
         )
         out.setdefault(acc.currency, CurrencyDay(acc.currency)).accounts.append(row)
     # корректировки ручным вводом остатка внутри периода

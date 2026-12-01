@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+from html import escape
 from datetime import datetime, timedelta
 
 from aiogram import Bot
@@ -61,6 +62,65 @@ async def remind_open(repeat: bool = False) -> None:
                     [("✍️ Ввести остатки", f"cash:enter:{today().isoformat()}")]]))
 
 
+async def remind_client_debts() -> None:
+    """Утром: объекты, по которым прошёл срок оплаты, а клиент ещё должен."""
+    from ..money import fmt_money
+    from ..services import objects
+
+    async with session_scope() as s:
+        rows = await objects.overdue(s, today())
+        if not rows:
+            return
+        lines = ["💰 <b>Пора забрать оплату у клиентов</b>", ""]
+        for f in rows:
+            debt = " + ".join(fmt_money(d, c) for c in ("USD", "UZS") if (d := f.client_debt(c)) and d > 0)
+            client = f" ({f.obj.client_name})" if f.obj.client_name else ""
+            lines.append(f"• {f.obj.name}{client}: {debt} — срок был {fmt_date(f.obj.due_date)}")
+        buttons = [[(f.obj.name[:40], f"obj:{f.obj.id}")] for f in rows[:10]]
+    await _send(await _recipients((Role.ADMIN,)), "\n".join(lines), kb(buttons))
+
+
+async def remind_recurring() -> None:
+    """Утром: регулярные платежи, у которых сегодня срок (аренда, зарплата по графику)."""
+    from ..services import recurring
+
+    async with session_scope() as s:
+        rows = await recurring.due(s, today())
+        items = [(r.id, r.template) for r in rows]
+        for r in rows:
+            r.last_fired_on = today()
+    for rid, template in items:
+        await _send(await _recipients(),
+                    f"🔁 <b>По графику сегодня</b>\n<code>{escape(template)}</code>\nЗаписать операцию?",
+                    kb([[("📝 Записать", f"rec:go:{rid}"), ("⏭ Пропустить", f"rec:skip:{rid}")]]))
+
+
+async def update_rate() -> None:
+    """Утром: курс ЦБ Узбекистана (если автокурс включён)."""
+    from ..services import rates
+
+    try:
+        async with session_scope() as s:
+            await rates.update_from_cbu(s)
+    except Exception as e:  # noqa: BLE001 — не мешаем остальной работе бота
+        log.warning("Не удалось загрузить курс ЦБ: %s", e)
+
+
+async def weekly_report() -> None:
+    """Воскресенье: PDF за неделю (понедельник–воскресенье) — администраторам."""
+    from ..services import exports
+    from ..services.analytics import period_for
+    from .notify import admin_ids, send
+
+    p = period_for("week")
+    p.label = "Неделя"
+    async with session_scope() as s:
+        pdf = await exports.pdf_report(s, p)
+        ids = await admin_ids(s)
+    assert _bot is not None
+    await send(_bot, ids, f"📄 Отчёт за неделю: {p.title}", document=(pdf, exports.export_filename("week", p, "pdf")))
+
+
 async def remind_close() -> None:
     async with session_scope() as s:
         cd = await get_cash_day(s, today())
@@ -113,9 +173,18 @@ async def reschedule() -> None:
         close_t = await cfg.get_time(s, "close_reminder_time", "20:00")
         backup_t = await cfg.get_time(s, "backup_time", "23:30")
         repeat = await cfg.get_int(s, "repeat_open_reminder_minutes", 60)
+        weekly_t = await cfg.get_time(s, "weekly_report_time", "21:00")
     _scheduler.remove_all_jobs()
     _scheduler.add_job(remind_open, CronTrigger(hour=open_t.hour, minute=open_t.minute, timezone=tz), id="open")
     _scheduler.add_job(remind_close, CronTrigger(hour=close_t.hour, minute=close_t.minute, timezone=tz), id="close")
+    _scheduler.add_job(update_rate, CronTrigger(hour=8, minute=55, timezone=tz), id="rate")
+    _scheduler.add_job(remind_recurring, CronTrigger(hour=open_t.hour, minute=open_t.minute, timezone=tz),
+                       id="recurring")
+    _scheduler.add_job(update_rate, "date", run_date=now() + timedelta(seconds=20), id="rate_start")
+    _scheduler.add_job(weekly_report, CronTrigger(day_of_week="sun", hour=weekly_t.hour, minute=weekly_t.minute,
+                                                  timezone=tz), id="weekly")
+    _scheduler.add_job(remind_client_debts, CronTrigger(hour=open_t.hour, minute=open_t.minute, timezone=tz),
+                       id="client_debts")
     _scheduler.add_job(daily_backup, CronTrigger(hour=backup_t.hour, minute=backup_t.minute, timezone=tz), id="backup")
     if repeat > 0:
         first = datetime.combine(today(), open_t, tzinfo=tz) + timedelta(minutes=repeat)

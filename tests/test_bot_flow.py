@@ -46,7 +46,7 @@ class FakeSession(BaseSession):
             from aiogram.types import File
 
             return File(file_id=method.file_id, file_unique_id="u", file_size=4, file_path="voice/file.oga")
-        if name in ("SendMessage", "EditMessageText", "SendDocument", "SendPhoto"):
+        if name in ("SendMessage", "EditMessageText", "SendDocument", "SendPhoto", "SendMediaGroup"):
             return Message(message_id=next(_ids), date=datetime.now(), chat=Chat(id=method.chat_id or 1, type="private"),
                            text=getattr(method, "text", None) or getattr(method, "caption", None)).as_(bot)
         return True
@@ -106,6 +106,15 @@ class Harness:
 
         msg = Message(message_id=next(_ids), date=datetime.now(), chat=self.chat, from_user=self.user,
                       voice=Voice(file_id="v1", file_unique_id="v1u", duration=3))
+        await self.dp.feed_update(self.bot, Update(update_id=next(_ids), message=msg))
+
+    async def send_photo(self, caption: str | None = None, uid: str = "p1", group: str | None = None) -> None:
+        from aiogram.types import PhotoSize
+
+        msg = Message(message_id=next(_ids), date=datetime.now(), chat=self.chat, from_user=self.user,
+                      photo=[PhotoSize(file_id=f"small-{uid}", file_unique_id=f"s{uid}", width=90, height=90),
+                             PhotoSize(file_id=f"big-{uid}", file_unique_id=uid, width=1280, height=960)],
+                      caption=caption, media_group_id=group)
         await self.dp.feed_update(self.bot, Update(update_id=next(_ids), message=msg))
 
     async def press(self, data: str) -> None:
@@ -374,3 +383,203 @@ async def test_drafts_survive_restart(bot_env, session):
     # подтверждение после «перезапуска» сохраняет операцию
     await admin.press(ok)
     assert "Сохранено" in admin.last_text()
+
+
+async def test_objects_flow(bot_env, session, accounts):
+    admin = Harness(1)
+    await admin.send("300$ + 450 000 сум Aluframe — Селхоз")
+    await admin.click("⚠️ Подтвердить")
+    await admin.send("🏗 Объекты")
+    assert "Селхоз" in admin.last_text() and "маржа" in admin.last_text()
+    oid = admin.find("obj:", "Селхоз").split(":")[1]
+    await admin.press(f"obj:{oid}")
+    assert "Расходы" in admin.last_text()
+    # договор, клиент и срок
+    await admin.press(f"objed:{oid}:contract")
+    await admin.send("1000$ + 5 000 000 сум")
+    await admin.press(f"objed:{oid}:client")
+    await admin.send("Ахмад ака, +998 90 123 45 67")
+    await admin.press(f"objed:{oid}:due")
+    await admin.send("01.01.2020")
+    card = admin.last_text()
+    assert "Ахмад ака" in card and "Клиент должен: <b>1 000 $</b>" in card and "срок оплаты прошёл" in card
+    # оплата от клиента из карточки — объект подставляется сам
+    await admin.press(f"objpay:{oid}")
+    await admin.send("400$")
+    assert "Оплата клиента" in admin.last_text() and "Объект: Селхоз" in admin.last_text()
+    await admin.click("✅ Подтвердить")
+    await admin.press(f"obj:{oid}")
+    assert "Клиент должен: <b>600 $</b>" in admin.last_text() and "Маржа: +100 $" in admin.last_text()
+    await admin.press("objdebts:0")
+    assert "Селхоз" in admin.last_text() and "просрочено" in admin.last_text()
+    await admin.press("anp:obj:month")
+    assert "Объекты за период" in admin.last_text()
+    # утреннее напоминание о просроченной оплате
+    from nigget_finance.bot import scheduler
+
+    scheduler._bot = admin.bot
+    before = len(admin.session.calls)
+    await scheduler.remind_client_debts()
+    assert any("Пора забрать оплату" in (getattr(c, "text", "") or "") for c in admin.session.calls[before:])
+
+
+async def test_owner_notifications(bot_env, session, accounts):
+    """Брат (второй администратор) записывает крупный расход и отменяет операцию — владелец получает уведомления."""
+    from nigget_finance.db.models import Role, User as DbUser
+
+    session.add(DbUser(telegram_id=4, role=Role.ADMIN, full_name="Брат"))
+    await session.commit()
+    brother = Harness(4)
+    owner_chat = 1
+    await brother.send("1500$ Blum — Селхоз")
+    await brother.click("⚠️ Подтвердить")
+    sent = [c for c in brother.session.calls if type(c).__name__ == "SendMessage" and c.chat_id == owner_chat]
+    assert any("Крупный расход" in c.text and "Брат" in c.text for c in sent)
+    # мелкий расход — без уведомления
+    await brother.send("50 000 сум обед")
+    await brother.click("⚠️ Подтвердить")
+    sent2 = [c for c in brother.session.calls if type(c).__name__ == "SendMessage" and c.chat_id == owner_chat]
+    assert len(sent2) == len(sent)
+    # отмена — уведомление с причиной
+    tx_id = await session.scalar(select(Transaction.id).order_by(Transaction.id))
+    await brother.press(f"tx:cx:{tx_id}")
+    await brother.send("ошибся суммой")
+    sent3 = [c for c in brother.session.calls if type(c).__name__ == "SendMessage" and c.chat_id == owner_chat]
+    assert any("Операция отменена" in c.text and "ошибся суммой" in c.text for c in sent3)
+    # своё действие владелец не получает
+    owner = Harness(1)
+    await owner.send("2000$ EMAN")
+    await owner.click("⚠️ Подтвердить")
+    assert not any(type(c).__name__ == "SendMessage" and c.chat_id == owner_chat and "Крупный расход" in (c.text or "")
+                   for c in owner.session.calls)
+    assert any(type(c).__name__ == "SendMessage" and c.chat_id == 4 and "Крупный расход" in (c.text or "")
+               for c in owner.session.calls)  # а брат получает уведомление о расходе владельца
+    # недельный PDF администраторам
+    from nigget_finance.bot import scheduler
+
+    scheduler._bot = owner.bot
+    before = len(owner.session.calls)
+    await scheduler.weekly_report()
+    docs = [c for c in owner.session.calls[before:] if type(c).__name__ == "SendDocument"]
+    assert {c.chat_id for c in docs} == {1, 4} and "Отчёт за неделю" in docs[0].caption
+
+
+async def test_advance_flow(bot_env, session, accounts):
+    """Выдали Охуну 2 млн под отчёт → он отчитался о 1,5 млн расходов → вернул остаток."""
+    admin = Harness(1)
+    await admin.send("🔓 Открыть кассу")
+    await admin.click("✍️ Ввести остатки")
+    await admin.send("1 000")
+    await admin.send("10 000 000")
+    await admin.click("Пропустить")
+    await admin.click("Пропустить")
+    await admin.send("500$ Охун — зарплата")           # Охун появляется в справочнике
+    await admin.click("✅ Подтвердить")
+    # выдача текстом
+    await admin.send("Охуну 2 000 000 сум под отчёт")
+    assert "Выдача под отчёт" in admin.last_text()
+    await admin.click("✅ Подтвердить")
+    await admin.send("💼 Подотчёт")
+    assert "Охун" in admin.last_text() and "2 000 000 сум" in admin.last_text()
+    key = admin.find("adv:", "Охун").split(":", 1)[1]
+    # отчёт о расходах — две строки, списание с подотчёта
+    await admin.press(f"advrep:{key}")
+    await admin.send("1 200 000 сум Aluframe — Селхоз\n300 000 сум такси")
+    assert any("из подотчёта" in t for t in admin.texts()[-4:])
+    await admin.press(admin.find("dall:"))
+    assert "Сохранено операций: <b>2</b>" in admin.last_text()
+    # возврат остатка
+    await admin.press(f"advret:{key}")
+    await admin.click("Весь остаток")
+    assert "Возврат из подотчёта" in admin.last_text()
+    await admin.click("✅ Подтвердить")
+
+    async with db_session.session_scope() as s:
+        from nigget_finance.services import advances, analytics
+
+        hl = (await advances.holders(s))[0]
+        assert hl.balance == {"UZS": Decimal("0")}
+        bal = await ledger.current_balances(s, today())
+        assert bal[accounts["Наличные UZS"].id] == Decimal("10000000") - 2000000 + 500000
+        # выдача и возврат — не расходы; расходы — только то, о чём отчитался
+        assert (await analytics.totals(s, today(), today()))["UZS"] == Decimal("1500000")
+    await admin.send("💰 Остаток кассы")
+    assert "В кассе" not in admin.last_text()  # на руках ничего не осталось — отдельной строки нет
+    # выдача кнопкой, в другой валюте — отдельный подотчётный счёт
+    await admin.press(f"advgp:{key}")
+    await admin.send("100$")
+    assert "Выдача под отчёт" in admin.last_text() and "Подотчёт · Охун (USD)" in admin.last_text()
+    await admin.click("✅ Подтвердить")
+    await admin.send("💰 Остаток кассы")
+    assert "на руках у Охун: 100 $" in admin.last_text()
+
+
+async def test_receipt_photos(bot_env, session, accounts):
+    from nigget_finance.db.models import TransactionFile
+
+    admin = Harness(1)
+    # фото с подписью — операция с прикреплённым фото
+    await admin.send_photo("450 000 сум Aluframe — Селхоз", uid="a")
+    assert "📎 Прикреплено фото: 1" in admin.last_text()
+    await admin.click("⚠️ Подтвердить")
+    # альбом: второе фото без подписи — к той же операции (до подтверждения)
+    await admin.send_photo("300$ Blum", uid="b", group="g1")
+    await admin.send_photo(None, uid="c", group="g1")
+    await admin.press(admin.find("dok:"))
+    # фото без подписи, потом текст
+    await admin.send_photo(None, uid="d")
+    assert "Фото получено" in admin.last_text()
+    await admin.send("50 000 сум обед")
+    assert "📎 Прикреплено фото: 1" in admin.last_text()
+    await admin.click("⚠️ Подтвердить")
+    async with db_session.session_scope() as s:
+        files = (await s.scalars(select(TransactionFile).order_by(TransactionFile.id))).all()
+        assert [f.file_id for f in files] == ["big-a", "big-b", "big-c", "big-d"]
+        tx_id = files[0].transaction_id
+    # открыть фото из карточки и прикрепить ещё одно к сохранённой операции
+    await admin.send(f"/op_{tx_id}")
+    assert "📎 Фото чеков: 1" in admin.last_text()
+    await admin.press(f"tx:files:{tx_id}")
+    assert any(type(c).__name__ == "SendPhoto" and c.photo == "big-a" for c in admin.session.calls)
+    await admin.press(f"tx:attach:{tx_id}")
+    await admin.send_photo(None, uid="e")
+    assert "прикреплено к операции" in admin.last_text()
+    async with db_session.session_scope() as s:
+        assert len((await s.scalars(select(TransactionFile).where(TransactionFile.transaction_id == tx_id))).all()) == 2
+
+
+async def test_voice_with_two_operations(bot_env, session, accounts, monkeypatch):
+    from nigget_finance.services import stt
+
+    async def fake_transcribe(audio, filename="voice.ogg", prompt=""):
+        return "Охунга беш юз доллар ойлик бердим, яна Aluframe га уч юз доллар Селхоз учун"
+
+    monkeypatch.setattr(stt, "transcribe", fake_transcribe)
+    admin = Harness(1)
+    await admin.send_voice()
+    assert any("распознано операций: <b>2</b>" in t for t in admin.texts())
+
+
+async def test_recurring_payments(bot_env, session, accounts):
+    from nigget_finance.bot import scheduler
+    from nigget_finance.timeutil import today as _today
+
+    admin = Harness(1)
+    await admin.send("⚙️ Настройки")
+    await admin.press("rec:list:0")
+    await admin.press("rec:add:0")
+    await admin.send(f"{_today().day}; 5 000 000 сум аренда цеха")
+    assert "Добавлено" in "\n".join(admin.texts()[-2:])
+    scheduler._bot = admin.bot
+    before = len(admin.session.calls)
+    await scheduler.remind_recurring()
+    sent = [c for c in admin.session.calls[before:] if type(c).__name__ == "SendMessage"]
+    assert any("По графику сегодня" in c.text and "аренда цеха" in c.text for c in sent)
+    # второй раз в тот же день не напоминает
+    before = len(admin.session.calls)
+    await scheduler.remind_recurring()
+    assert not [c for c in admin.session.calls[before:] if "По графику" in (getattr(c, "text", "") or "")]
+    # «Записать» — готовая карточка операции
+    await admin.press(admin.find("rec:go:"))
+    card = admin.last_text()
+    assert "Прочие расходы → Аренда" in card and "5 000 000 сум" in card

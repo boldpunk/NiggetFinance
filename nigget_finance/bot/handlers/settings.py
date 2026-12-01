@@ -40,7 +40,7 @@ async def menu_settings(message: Message, state: FSMContext, user: User) -> None
 
 async def show_settings(event, user: User) -> None:
     buttons = [("💱 Курс валют", "set:rate"), ("🏦 Счета", "set:acc"), ("🗂 Подкатегории", "set:cat"),
-               ("🔔 Мои уведомления", "set:mynotify")]
+               ("🔁 Регулярные платежи", "rec:list:0"), ("🔔 Мои уведомления", "set:mynotify")]
     if is_admin(user):
         buttons += [("👥 Пользователи", "set:users"), ("⏰ Время уведомлений", "set:notify"),
                     ("💾 Резервные копии", "set:backup"), ("📜 Журнал аудита", "set:audit")]
@@ -51,7 +51,7 @@ async def show_settings(event, user: User) -> None:
 async def cb_settings(cb: CallbackQuery, state: FSMContext, session: AsyncSession, user: User, bot: Bot) -> None:
     parts = cb.data.split(":")  # type: ignore[union-attr]
     action = parts[1]
-    admin_only = {"users", "notify", "backup", "audit", "rate_set", "acc_add", "acc_toggle", "acc_default", "cat_add",
+    admin_only = {"users", "notify", "backup", "audit", "rate_set", "rate_cbu", "rate_auto", "acc_add", "acc_toggle", "acc_default", "cat_add",
                   "cat_toggle", "user_role", "user_toggle", "user_add", "notify_set", "backup_now", "restore",
                   "restore_ok", "acc_card"}
     if action in admin_only and not is_admin(user):
@@ -65,9 +65,34 @@ async def cb_settings(cb: CallbackQuery, state: FSMContext, session: AsyncSessio
                                                                        ExchangeRate.id.desc()).limit(10))).all()
         lines = ["💱 <b>Курс валют</b> (сум за 1 $)", "Используется только для отображения общего эквивалента. "
                  "Исторические операции не пересчитываются.", ""]
-        lines += [f"• {fmt_date(r.effective_date)}: {fmt_number(r.rate)}" for r in rates] or ["Курс не задан."]
-        rows = [[("✏️ Задать курс", "set:rate_set")]] if is_admin(user) else []
+        lines += [f"• {fmt_date(r.effective_date)}: {fmt_number(r.rate)}" + (" — ЦБ" if r.author_id is None else " — вручную")
+                  for r in rates] or ["Курс не задан."]
+        from ...services import rates as rates_srv
+
+        auto = await rates_srv.auto_enabled(session)
+        lines += ["", "Автоматически каждое утро с сайта ЦБ Узбекистана (cbu.uz): " + ("<b>включено</b>" if auto else "выключено")]
+        rows = []
+        if is_admin(user):
+            rows = [[("🔄 Загрузить курс ЦБ сейчас", "set:rate_cbu")],
+                    [("Выключить автокурс" if auto else "Включить автокурс", "set:rate_auto"),
+                     ("✏️ Задать вручную", "set:rate_set")]]
         return await reply(cb, "\n".join(lines), kb(rows + [[("⬅️", "set:home")]]))
+    if action == "rate_cbu":
+        from ...services import rates as rates_srv
+
+        try:
+            r = await rates_srv.update_from_cbu(session, force=True)
+        except Exception as e:  # noqa: BLE001 — сеть, сайт ЦБ недоступен
+            return await cb.answer(f"Не удалось получить курс ЦБ: {str(e)[:150]}", show_alert=True)
+        await session.commit()
+        await cb.answer("Курс обновлён" if r else "Курс ЦБ на сегодня уже загружен")
+        return await cb_settings_redirect(cb, state, session, user, bot, "rate")
+    if action == "rate_auto":
+        from ...services import rates as rates_srv
+
+        await cfg.set_value(session, "auto_rate", "0" if await rates_srv.auto_enabled(session) else "1")
+        await session.commit()
+        return await cb_settings_redirect(cb, state, session, user, bot, "rate")
     if action == "rate_set":
         await expect(state, "rate_input")
         return await reply(cb, "Введите курс: сколько сум за 1 $ (например <code>12 800</code>):", edit=False)
@@ -181,18 +206,29 @@ async def cb_settings(cb: CallbackQuery, state: FSMContext, session: AsyncSessio
         c = await cfg.get(session, "close_reminder_time", "20:00")
         b = await cfg.get(session, "backup_time", "23:30")
         r = await cfg.get(session, "repeat_open_reminder_minutes", "60")
+        w = await cfg.get(session, "weekly_report_time", "21:00")
+        from ..notify import fmt_threshold, thresholds
+
+        limits = fmt_threshold(await thresholds(session))
         return await reply(cb, f"⏰ <b>Уведомления</b> (часовой пояс Asia/Tashkent)\n\n"
                                f"Открытие кассы: <b>{o}</b>\nПовтор, если касса не открыта: каждые <b>{r}</b> мин\n"
-                               f"Закрытие дня и отчёт: <b>{c}</b>\nРезервная копия: <b>{b}</b>", kb([
+                               f"Закрытие дня и отчёт: <b>{c}</b>\nРезервная копия: <b>{b}</b>\n"
+                               f"PDF за неделю по воскресеньям: <b>{w}</b>\n\n"
+                               f"🔔 Администраторы сразу получают сообщение о расходе от <b>{limits}</b>, "
+                               "о любой правке или отмене операции и о закрытии дня (кроме своих действий).", kb([
                                    [("Открытие", "set:notify_set:open_reminder_time"),
                                     ("Закрытие", "set:notify_set:close_reminder_time")],
                                    [("Повтор (мин)", "set:notify_set:repeat_open_reminder_minutes"),
                                     ("Бэкап", "set:notify_set:backup_time")],
+                                   [("Недельный PDF", "set:notify_set:weekly_report_time")],
+                                   [("Порог USD", "set:notify_set:alert_usd"), ("Порог UZS", "set:notify_set:alert_uzs")],
                                    [("⬅️", "set:home")],
                                ]))
     if action == "notify_set":
         await expect(state, "notify_time", key=parts[2])
-        hint = "число минут (0 — не повторять)" if parts[2].startswith("repeat") else "время в формате ЧЧ:ММ"
+        hint = ("число минут (0 — не повторять)" if parts[2].startswith("repeat")
+                else "сумму, начиная с которой расход считается крупным" if parts[2].startswith("alert")
+                else "время в формате ЧЧ:ММ")
         return await reply(cb, f"Введите {hint}:", edit=False)
 
     if action == "backup":
@@ -323,6 +359,11 @@ async def input_notify_time(message: Message, state: FSMContext, session: AsyncS
         if not text.isdigit():
             return await message.answer("Введите число минут.")
         value = text
+    elif key.startswith("alert"):
+        v = to_decimal(text.lower().replace("$", "").replace("сум", ""))
+        if v is None or v <= 0:
+            return await message.answer("Введите сумму числом, например 1000 или 10 000 000")
+        value = str(v)
     else:
         t = cfg.parse_time(text)
         if t is None:
