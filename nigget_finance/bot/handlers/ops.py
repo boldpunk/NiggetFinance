@@ -306,7 +306,8 @@ async def cb_draft_show(cb: CallbackQuery, state: FSMContext, session: AsyncSess
     await show_draft(cb, state, session, did, d)
 
 
-async def _commit_draft(session: AsyncSession, user: User, d: TxDraft) -> tuple[Transaction, str]:
+async def _commit_draft(session: AsyncSession, user: User, d: TxDraft) -> tuple[Transaction, str, str]:
+    """Сохраняет черновик. Возвращает (операция, текст, что произошло: created / updated / existing)."""
     if d.edit_tx_id:
         tx = await session.get(Transaction, d.edit_tx_id)
         if tx is None:
@@ -315,9 +316,20 @@ async def _commit_draft(session: AsyncSession, user: User, d: TxDraft) -> tuple[
         if not ok:
             raise TxError(why)
         tx = await update_from_draft(session, tx, d, user)
-        return tx, f"✅ Операция #{tx.id} изменена (версия {tx.version})."
+        return tx, f"✅ Операция #{tx.id} изменена (версия {tx.version}).", "updated"
     tx, created = await save_draft(session, d, user)
-    return tx, (f"✅ Сохранено. Операция #{tx.id}." if created else f"ℹ️ Эта операция уже сохранена ранее: #{tx.id}.")
+    if created:
+        return tx, f"✅ Сохранено. Операция #{tx.id}.", "created"
+    return tx, f"ℹ️ Эта операция уже сохранена ранее: #{tx.id}.", "existing"
+
+
+async def _notify(cb: CallbackQuery, session: AsyncSession, user: User, tx: Transaction, what: str) -> None:
+    from .. import notify
+
+    if what == "created":
+        await notify.on_saved(cb.bot, session, tx, user)  # type: ignore[arg-type]
+    elif what == "updated":
+        await notify.on_changed(cb.bot, session, tx, user, "update")  # type: ignore[arg-type]
 
 
 @router.callback_query(F.data.startswith("dok:"))
@@ -331,9 +343,10 @@ async def cb_draft_confirm(cb: CallbackQuery, state: FSMContext, session: AsyncS
     directory = await load_directory(session)
     if next_question(d, directory) is not None:
         return await show_draft(cb, state, session, did, d, directory)
-    tx, head = await _commit_draft(session, user, d)
+    tx, head, what = await _commit_draft(session, user, d)
     await session.commit()
     await drop_draft(state, did)
+    await _notify(cb, session, user, tx, what)
     balances = await ledger.latest_balances(session, today())
     lines = [head, "", tx_line(tx)]
     lines.append("")
@@ -365,9 +378,10 @@ async def cb_draft_confirm_all(cb: CallbackQuery, state: FSMContext, session: As
                 or await find_duplicates(session, d) or await is_day_closed(session, d.op_date or today())):
             pending.append(d)
             continue
-        tx, _ = await _commit_draft(session, user, d)
+        tx, _, what = await _commit_draft(session, user, d)
         await session.commit()
         await drop_draft(state, did)
+        await _notify(cb, session, user, tx, what)
         saved.append(tx)
     lines = [f"✅ Сохранено операций: <b>{len(saved)}</b>"] + [tx_line(tx) for tx in saved]
     if pending:
@@ -590,4 +604,8 @@ async def input_cancel_reason(message: Message, state: FSMContext, session: Asyn
     if not ok:
         return await message.answer(f"⛔ {why}")
     await cancel_transaction(session, tx, user, message.text or "")
+    await session.commit()
     await message.answer(f"❌ Операция #{tx.id} отменена. Остатки пересчитаны, история сохранена.")
+    from .. import notify
+
+    await notify.on_changed(message.bot, session, tx, user, "cancel", message.text or "")  # type: ignore[arg-type]

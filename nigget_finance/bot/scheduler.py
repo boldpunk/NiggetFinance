@@ -79,6 +79,21 @@ async def remind_client_debts() -> None:
     await _send(await _recipients((Role.ADMIN,)), "\n".join(lines), kb(buttons))
 
 
+async def weekly_report() -> None:
+    """Воскресенье: PDF за неделю (понедельник–воскресенье) — администраторам."""
+    from ..services import exports
+    from ..services.analytics import period_for
+    from .notify import admin_ids, send
+
+    p = period_for("week")
+    p.label = "Неделя"
+    async with session_scope() as s:
+        pdf = await exports.pdf_report(s, p)
+        ids = await admin_ids(s)
+    assert _bot is not None
+    await send(_bot, ids, f"📄 Отчёт за неделю: {p.title}", document=(pdf, exports.export_filename("week", p, "pdf")))
+
+
 async def remind_close() -> None:
     async with session_scope() as s:
         cd = await get_cash_day(s, today())
@@ -131,9 +146,12 @@ async def reschedule() -> None:
         close_t = await cfg.get_time(s, "close_reminder_time", "20:00")
         backup_t = await cfg.get_time(s, "backup_time", "23:30")
         repeat = await cfg.get_int(s, "repeat_open_reminder_minutes", 60)
+        weekly_t = await cfg.get_time(s, "weekly_report_time", "21:00")
     _scheduler.remove_all_jobs()
     _scheduler.add_job(remind_open, CronTrigger(hour=open_t.hour, minute=open_t.minute, timezone=tz), id="open")
     _scheduler.add_job(remind_close, CronTrigger(hour=close_t.hour, minute=close_t.minute, timezone=tz), id="close")
+    _scheduler.add_job(weekly_report, CronTrigger(day_of_week="sun", hour=weekly_t.hour, minute=weekly_t.minute,
+                                                  timezone=tz), id="weekly")
     _scheduler.add_job(remind_client_debts, CronTrigger(hour=open_t.hour, minute=open_t.minute, timezone=tz),
                        id="client_debts")
     _scheduler.add_job(daily_backup, CronTrigger(hour=backup_t.hour, minute=backup_t.minute, timezone=tz), id="backup")

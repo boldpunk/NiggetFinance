@@ -48,6 +48,9 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "repeat_open_reminder_minutes": "60",
     "company_name": "NIGGET FINANCE",
     "operator_edit_hours": "24",
+    "alert_usd": "1000",
+    "alert_uzs": "10000000",
+    "weekly_report_time": "21:00",
 }
 
 

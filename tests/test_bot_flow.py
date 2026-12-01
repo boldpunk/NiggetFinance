@@ -412,3 +412,44 @@ async def test_objects_flow(bot_env, session, accounts):
     before = len(admin.session.calls)
     await scheduler.remind_client_debts()
     assert any("Пора забрать оплату" in (getattr(c, "text", "") or "") for c in admin.session.calls[before:])
+
+
+async def test_owner_notifications(bot_env, session, accounts):
+    """Брат (второй администратор) записывает крупный расход и отменяет операцию — владелец получает уведомления."""
+    from nigget_finance.db.models import Role, User as DbUser
+
+    session.add(DbUser(telegram_id=4, role=Role.ADMIN, full_name="Брат"))
+    await session.commit()
+    brother = Harness(4)
+    owner_chat = 1
+    await brother.send("1500$ Blum — Селхоз")
+    await brother.click("⚠️ Подтвердить")
+    sent = [c for c in brother.session.calls if type(c).__name__ == "SendMessage" and c.chat_id == owner_chat]
+    assert any("Крупный расход" in c.text and "Брат" in c.text for c in sent)
+    # мелкий расход — без уведомления
+    await brother.send("50 000 сум обед")
+    await brother.click("⚠️ Подтвердить")
+    sent2 = [c for c in brother.session.calls if type(c).__name__ == "SendMessage" and c.chat_id == owner_chat]
+    assert len(sent2) == len(sent)
+    # отмена — уведомление с причиной
+    tx_id = await session.scalar(select(Transaction.id).order_by(Transaction.id))
+    await brother.press(f"tx:cx:{tx_id}")
+    await brother.send("ошибся суммой")
+    sent3 = [c for c in brother.session.calls if type(c).__name__ == "SendMessage" and c.chat_id == owner_chat]
+    assert any("Операция отменена" in c.text and "ошибся суммой" in c.text for c in sent3)
+    # своё действие владелец не получает
+    owner = Harness(1)
+    await owner.send("2000$ EMAN")
+    await owner.click("⚠️ Подтвердить")
+    assert not any(type(c).__name__ == "SendMessage" and c.chat_id == owner_chat and "Крупный расход" in (c.text or "")
+                   for c in owner.session.calls)
+    assert any(type(c).__name__ == "SendMessage" and c.chat_id == 4 and "Крупный расход" in (c.text or "")
+               for c in owner.session.calls)  # а брат получает уведомление о расходе владельца
+    # недельный PDF администраторам
+    from nigget_finance.bot import scheduler
+
+    scheduler._bot = owner.bot
+    before = len(owner.session.calls)
+    await scheduler.weekly_report()
+    docs = [c for c in owner.session.calls[before:] if type(c).__name__ == "SendDocument"]
+    assert {c.chat_id for c in docs} == {1, 4} and "Отчёт за неделю" in docs[0].caption

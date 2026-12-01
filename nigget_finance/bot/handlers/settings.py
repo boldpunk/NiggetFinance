@@ -181,18 +181,29 @@ async def cb_settings(cb: CallbackQuery, state: FSMContext, session: AsyncSessio
         c = await cfg.get(session, "close_reminder_time", "20:00")
         b = await cfg.get(session, "backup_time", "23:30")
         r = await cfg.get(session, "repeat_open_reminder_minutes", "60")
+        w = await cfg.get(session, "weekly_report_time", "21:00")
+        from ..notify import fmt_threshold, thresholds
+
+        limits = fmt_threshold(await thresholds(session))
         return await reply(cb, f"⏰ <b>Уведомления</b> (часовой пояс Asia/Tashkent)\n\n"
                                f"Открытие кассы: <b>{o}</b>\nПовтор, если касса не открыта: каждые <b>{r}</b> мин\n"
-                               f"Закрытие дня и отчёт: <b>{c}</b>\nРезервная копия: <b>{b}</b>", kb([
+                               f"Закрытие дня и отчёт: <b>{c}</b>\nРезервная копия: <b>{b}</b>\n"
+                               f"PDF за неделю по воскресеньям: <b>{w}</b>\n\n"
+                               f"🔔 Администраторы сразу получают сообщение о расходе от <b>{limits}</b>, "
+                               "о любой правке или отмене операции и о закрытии дня (кроме своих действий).", kb([
                                    [("Открытие", "set:notify_set:open_reminder_time"),
                                     ("Закрытие", "set:notify_set:close_reminder_time")],
                                    [("Повтор (мин)", "set:notify_set:repeat_open_reminder_minutes"),
                                     ("Бэкап", "set:notify_set:backup_time")],
+                                   [("Недельный PDF", "set:notify_set:weekly_report_time")],
+                                   [("Порог USD", "set:notify_set:alert_usd"), ("Порог UZS", "set:notify_set:alert_uzs")],
                                    [("⬅️", "set:home")],
                                ]))
     if action == "notify_set":
         await expect(state, "notify_time", key=parts[2])
-        hint = "число минут (0 — не повторять)" if parts[2].startswith("repeat") else "время в формате ЧЧ:ММ"
+        hint = ("число минут (0 — не повторять)" if parts[2].startswith("repeat")
+                else "сумму, начиная с которой расход считается крупным" if parts[2].startswith("alert")
+                else "время в формате ЧЧ:ММ")
         return await reply(cb, f"Введите {hint}:", edit=False)
 
     if action == "backup":
@@ -323,6 +334,11 @@ async def input_notify_time(message: Message, state: FSMContext, session: AsyncS
         if not text.isdigit():
             return await message.answer("Введите число минут.")
         value = text
+    elif key.startswith("alert"):
+        v = to_decimal(text.lower().replace("$", "").replace("сум", ""))
+        if v is None or v <= 0:
+            return await message.answer("Введите сумму числом, например 1000 или 10 000 000")
+        value = str(v)
     else:
         t = cfg.parse_time(text)
         if t is None:

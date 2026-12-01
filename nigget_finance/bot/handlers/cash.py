@@ -109,6 +109,9 @@ async def cb_cash(cb: CallbackQuery, state: FSMContext, session: AsyncSession, u
         await reply(cb, parts[0])
         for p in parts[1:]:
             await cb.message.answer(p)  # type: ignore[union-attr]
+        from .. import notify
+
+        await notify.on_day_closed(cb.bot, session, user, text)  # type: ignore[arg-type]
     elif action == "reopen":
         if not is_admin(user):
             return await deny(cb)
