@@ -558,3 +558,28 @@ async def test_voice_with_two_operations(bot_env, session, accounts, monkeypatch
     admin = Harness(1)
     await admin.send_voice()
     assert any("распознано операций: <b>2</b>" in t for t in admin.texts())
+
+
+async def test_recurring_payments(bot_env, session, accounts):
+    from nigget_finance.bot import scheduler
+    from nigget_finance.timeutil import today as _today
+
+    admin = Harness(1)
+    await admin.send("⚙️ Настройки")
+    await admin.press("rec:list:0")
+    await admin.press("rec:add:0")
+    await admin.send(f"{_today().day}; 5 000 000 сум аренда цеха")
+    assert "Добавлено" in "\n".join(admin.texts()[-2:])
+    scheduler._bot = admin.bot
+    before = len(admin.session.calls)
+    await scheduler.remind_recurring()
+    sent = [c for c in admin.session.calls[before:] if type(c).__name__ == "SendMessage"]
+    assert any("По графику сегодня" in c.text and "аренда цеха" in c.text for c in sent)
+    # второй раз в тот же день не напоминает
+    before = len(admin.session.calls)
+    await scheduler.remind_recurring()
+    assert not [c for c in admin.session.calls[before:] if "По графику" in (getattr(c, "text", "") or "")]
+    # «Записать» — готовая карточка операции
+    await admin.press(admin.find("rec:go:"))
+    card = admin.last_text()
+    assert "Прочие расходы → Аренда" in card and "5 000 000 сум" in card

@@ -40,7 +40,7 @@ async def menu_settings(message: Message, state: FSMContext, user: User) -> None
 
 async def show_settings(event, user: User) -> None:
     buttons = [("💱 Курс валют", "set:rate"), ("🏦 Счета", "set:acc"), ("🗂 Подкатегории", "set:cat"),
-               ("🔔 Мои уведомления", "set:mynotify")]
+               ("🔁 Регулярные платежи", "rec:list:0"), ("🔔 Мои уведомления", "set:mynotify")]
     if is_admin(user):
         buttons += [("👥 Пользователи", "set:users"), ("⏰ Время уведомлений", "set:notify"),
                     ("💾 Резервные копии", "set:backup"), ("📜 Журнал аудита", "set:audit")]

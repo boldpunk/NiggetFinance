@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+from html import escape
 from datetime import datetime, timedelta
 
 from aiogram import Bot
@@ -77,6 +78,21 @@ async def remind_client_debts() -> None:
             lines.append(f"• {f.obj.name}{client}: {debt} — срок был {fmt_date(f.obj.due_date)}")
         buttons = [[(f.obj.name[:40], f"obj:{f.obj.id}")] for f in rows[:10]]
     await _send(await _recipients((Role.ADMIN,)), "\n".join(lines), kb(buttons))
+
+
+async def remind_recurring() -> None:
+    """Утром: регулярные платежи, у которых сегодня срок (аренда, зарплата по графику)."""
+    from ..services import recurring
+
+    async with session_scope() as s:
+        rows = await recurring.due(s, today())
+        items = [(r.id, r.template) for r in rows]
+        for r in rows:
+            r.last_fired_on = today()
+    for rid, template in items:
+        await _send(await _recipients(),
+                    f"🔁 <b>По графику сегодня</b>\n<code>{escape(template)}</code>\nЗаписать операцию?",
+                    kb([[("📝 Записать", f"rec:go:{rid}"), ("⏭ Пропустить", f"rec:skip:{rid}")]]))
 
 
 async def update_rate() -> None:
@@ -162,6 +178,8 @@ async def reschedule() -> None:
     _scheduler.add_job(remind_open, CronTrigger(hour=open_t.hour, minute=open_t.minute, timezone=tz), id="open")
     _scheduler.add_job(remind_close, CronTrigger(hour=close_t.hour, minute=close_t.minute, timezone=tz), id="close")
     _scheduler.add_job(update_rate, CronTrigger(hour=8, minute=55, timezone=tz), id="rate")
+    _scheduler.add_job(remind_recurring, CronTrigger(hour=open_t.hour, minute=open_t.minute, timezone=tz),
+                       id="recurring")
     _scheduler.add_job(update_rate, "date", run_date=now() + timedelta(seconds=20), id="rate_start")
     _scheduler.add_job(weekly_report, CronTrigger(day_of_week="sun", hour=weekly_t.hour, minute=weekly_t.minute,
                                                   timezone=tz), id="weekly")
