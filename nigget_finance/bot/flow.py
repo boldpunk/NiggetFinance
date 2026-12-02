@@ -28,7 +28,11 @@ def on_input(kind: str) -> Callable[[InputHandler], InputHandler]:
     return deco
 
 
-async def expect(state: FSMContext, kind: str, **params: Any) -> None:
+async def expect(state: FSMContext, kind: str, /, **params: Any) -> None:
+    """Ждать текстовый ответ: kind — имя обработчика (@on_input). Параметр с именем «kind» запрещён:
+    он затёр бы имя обработчика в сохранённом состоянии."""
+    if "kind" in params:
+        raise ValueError("expect(): параметр 'kind' зарезервирован — назовите его иначе (например, pkind)")
     await state.set_state(Input.waiting)
     await state.update_data(awaiting={"kind": kind, **params})
 

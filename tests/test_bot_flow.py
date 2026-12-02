@@ -583,3 +583,56 @@ async def test_recurring_payments(bot_env, session, accounts):
     await admin.press(admin.find("rec:go:"))
     card = admin.last_text()
     assert "Прочие расходы → Аренда" in card and "5 000 000 сум" in card
+
+
+async def test_people_add_and_rename(bot_env, session):
+    """Баг из прода: «Переименовать» и «Добавить» в справочниках падали молча."""
+    from nigget_finance.db.models import Employee
+
+    admin = Harness(1)
+    await admin.send("300$ Сотруднику Бобур лабо")
+    card = admin.last_text()
+    assert "Сотрудник: <b>Бобур лабо</b>" in card and "Сотруднику" not in card.split("Сотрудник:")[1]
+    await admin.click("⚠️ Подтвердить")
+    async with db_session.session_scope() as s:
+        emp = await s.scalar(select(Employee).where(Employee.name == "Бобур лабо"))
+    await admin.press(f"pe:employee:{emp.id}:name")
+    assert "новое имя" in admin.last_text()
+    await admin.send("Бобур")
+    assert "Сохранено" in "\n".join(admin.texts()[-2:])
+    await admin.press("pa:assembler")
+    await admin.send("Алишер")
+    assert "Добавлено" in admin.last_text()
+    async with db_session.session_scope() as s:
+        assert (await s.get(Employee, emp.id)).name == "Бобур"
+
+
+async def test_errors_are_reported_and_menu_refreshes(bot_env, session, monkeypatch):
+    admin = Harness(1)
+    await admin.send("/start")
+    # старая клавиатура: версия меню в состоянии отличается — бот один раз присылает новую
+    from aiogram.fsm.storage.base import StorageKey
+
+    from nigget_finance.bot.storage import PostgresStorage
+
+    await PostgresStorage().set_data(StorageKey(bot_id=42, chat_id=1, user_id=1), {"menu_v": "old"})
+    before = len(admin.session.calls)
+    await admin.send("💰 Остаток кассы")
+    new = [getattr(c, "text", "") or "" for c in admin.session.calls[before:]]
+    assert "Меню обновлено" in new[0] and "Остаток кассы" in new[-1]  # сначала клавиатура, потом ответ
+    before = len(admin.session.calls)
+    await admin.send("💰 Остаток кассы")
+    assert not any("Меню обновлено" in (getattr(c, "text", "") or "") for c in admin.session.calls[before:])
+
+    # непредвиденная ошибка в кнопке — человек видит сообщение, а не «ничего»
+    from nigget_finance.bot.handlers import objects as objects_handlers
+
+    async def boom(*a, **k):
+        raise RuntimeError("тест")
+
+    monkeypatch.setattr(objects_handlers.objects, "figures", boom)
+    await admin.press("objlist:active")
+    from aiogram.methods import AnswerCallbackQuery
+
+    assert any(isinstance(c, AnswerCallbackQuery) and "что-то пошло не так" in (c.text or "").lower()
+               for c in admin.session.calls)

@@ -10,7 +10,7 @@ from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.enums import ParseMode
-from aiogram.types import BotCommand
+from aiogram.types import BotCommand, ErrorEvent
 
 from ..config import get_settings
 from ..db.seed import seed
@@ -56,8 +56,24 @@ def make_session() -> AiohttpSession:
     return AiohttpSession()
 
 
+async def on_error(event: ErrorEvent) -> bool:
+    """Непредвиденная ошибка: пишем в лог и говорим человеку, а не молчим."""
+    logging.getLogger("nigget_finance.errors").error("Ошибка при обработке обновления", exc_info=event.exception)
+    upd = event.update
+    text = "⚠️ Что-то пошло не так, действие не выполнено. Попробуйте ещё раз или нажмите /cancel."
+    try:
+        if upd.callback_query:
+            await upd.callback_query.answer(text[:190], show_alert=True)
+        elif upd.message:
+            await upd.message.answer(text)
+    except Exception:  # noqa: BLE001
+        pass
+    return True
+
+
 def build_dispatcher() -> Dispatcher:
     dp = Dispatcher(storage=PostgresStorage())
+    dp.errors.register(on_error)
     mw = AuthSessionMiddleware()
     dp.message.outer_middleware(mw)
     dp.callback_query.outer_middleware(mw)

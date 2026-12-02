@@ -49,6 +49,9 @@ HELP = (
 @router.message(CommandStart())
 async def cmd_start(message: Message, state: FSMContext, user: User) -> None:
     await stop_expect(state)
+    from ..ui import MENU_VERSION
+
+    await state.update_data(menu_v=MENU_VERSION)
     await message.answer(
         f"Здравствуйте, {h(user.display)}! Роль: {ROLE_LABEL[Role(user.role)]}.\n\n" + HELP,
         reply_markup=main_menu(),
