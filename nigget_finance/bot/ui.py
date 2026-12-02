@@ -1,6 +1,7 @@
 """Клавиатуры, права доступа и общие помощники интерфейса."""
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Iterable
 
 from aiogram.types import (
@@ -41,6 +42,8 @@ MENU_ROWS = [
     [BTN_ADVANCE, BTN_SETTINGS],
 ]
 MENU_BUTTONS = {b for row in MENU_ROWS for b in row}
+# версия меню: меняется сама при изменении кнопок — у старых клиентов клавиатура обновится
+MENU_VERSION = hashlib.sha1("|".join("·".join(r) for r in MENU_ROWS).encode()).hexdigest()[:10]
 
 
 def main_menu() -> ReplyKeyboardMarkup:
