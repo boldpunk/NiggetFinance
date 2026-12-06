@@ -17,7 +17,7 @@ def test_to_decimal_variants():
 def test_format():
     assert fmt_number(Decimal("450000")) == "450 000"
     assert fmt_number(Decimal("1234.5")) == "1 234.50"
-    assert fmt_number(Decimal("-2500")) == "-2 500"
+    assert fmt_number(Decimal("-2500")) == "−2 500"  # типографский минус
     assert fmt_money(Decimal("300"), "USD") == "300 $"
     assert fmt_money(Decimal("450000"), "UZS") == "450 000 сум"
 

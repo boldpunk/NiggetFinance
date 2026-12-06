@@ -184,7 +184,8 @@ async def test_reports_render(session, admin, accounts, directory):
     await add(session, directory, admin, "300$ + 450 000 сум Aluframe — Селхоз", D1)
     await add(session, directory, admin, "50 000 сум обед", D1)
     text = await analytics.daily_report_text(session, D1)
-    assert "Ежедневный финансовый отчёт" in text and "Aluframe" in text and "Охун" in text
+    assert "Ежедневный отчёт" in text and "Aluframe" in text and "Охун" in text
+    assert "<pre>" in text and "−800 $" in text and "═" in text  # блок кассовой книги, суммы со знаком
     groups = await analytics.by_group(session, D1, D1)
     assert groups["salary"] == {"USD": Decimal("500.00")}
     assert groups["partner"] == {"USD": Decimal("300.00"), "UZS": Decimal("450000.00")}

@@ -11,7 +11,6 @@ from decimal import Decimal
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import APP_NAME
 from ..db.models import (
     GROUP_LABEL,
     Assembler,
@@ -275,22 +274,55 @@ def share(part: Decimal, whole: Decimal) -> str:
     return f"{(part * 100 / whole).quantize(Decimal('0.1'))}%"
 
 
+def ledger_block(rows: list[tuple[str, str]], total: tuple[str, str] | None = None, width: int = 31) -> str:
+    """Блок «как в кассовой книге» для Telegram: моноширинный, суммы столбиком справа,
+    итог под чертой и двойная черта — мотив знака дизайн-системы."""
+    all_rows = rows + ([total] if total else [])
+    amt_w = max((len(a) for _, a in all_rows), default=0)
+    lab_w = max(6, min(width - amt_w - 1, max((len(lbl) for lbl, _ in all_rows), default=0)))
+
+    def line(label: str, amount: str) -> str:
+        if len(label) > lab_w:
+            label = label[: lab_w - 1] + "…"
+        return f"{label:<{lab_w}} {amount:>{amt_w}}"
+
+    out = [line(*r) for r in rows]
+    if total:
+        out += ["─" * (lab_w + 1 + amt_w), line(*total), "═" * (lab_w + 1 + amt_w)]
+    return "<pre>" + escape("\n".join(out)) + "</pre>"
+
+
+def signed(value: Decimal, currency: str, sign: str) -> str:
+    """Сумма движения со знаком: «−1 800 $», «+2 000 000 сум»; ноль — без знака."""
+    if not value:
+        return fmt_money(ZERO, currency)
+    return f"{sign}{fmt_money(abs(value), currency)}"
+
+
+def fmt_out(t: CurTotals, empty: str = "—") -> str:
+    """Расходы по валютам со знаком минус: «−300 $ · −450 000 сум»."""
+    parts = [signed(t[c], c, "−") for c in ("USD", "UZS") if t.get(c)]
+    return " · ".join(parts) if parts else empty
+
+
 def tx_line(tx: Transaction, with_date: bool = False) -> str:
-    sign = {"expense": "➖", "income": "➕", "transfer": "🔁"}.get(tx.type, "")
-    amounts = []
+    """Строка операции: «30.11 · #14 · Aluframe — −300 $, −450 000 сум · Селхоз»."""
     if tx.type == TxType.TRANSFER:
         out = next((i for i in tx.items if i.direction == "out"), None)
         inn = next((i for i in tx.items if i.direction == "in"), None)
-        if out and inn:
-            amounts.append(f"{fmt_money(out.amount, out.currency)} {escape(out.account.name)} → "
-                           f"{fmt_money(inn.amount, inn.currency)} {escape(inn.account.name)}")
+        who = "Перевод"
+        amounts = (f"{fmt_money(out.amount, out.currency)} {escape(out.account.name)} → "
+                   f"{fmt_money(inn.amount, inn.currency)} {escape(inn.account.name)}") if out and inn else ""
     else:
-        amounts = [fmt_money(i.amount, i.currency) for i in tx.items]
-    who = escape(tx.counterparty or (tx.category.name if tx.category else ""))
-    extra = escape(" · ".join(x for x in (tx.object, tx.note) if x))
-    cancelled = " ❌<i>отменена</i>" if tx.status == TxStatus.CANCELLED else ""
-    d = f"{tx.op_date.strftime('%d.%m')} " if with_date else ""
-    return f"{d}#{tx.id} {sign} {' + '.join(amounts)} — {who}{(' · ' + extra) if extra else ''}{cancelled}"
+        sign = "−" if tx.type == TxType.EXPENSE else "+"
+        who = tx.counterparty or (tx.category.name if tx.category else "")
+        amounts = ", ".join(f"{sign}{fmt_money(i.amount, i.currency)}" for i in tx.items)
+    extra = " · ".join(x for x in (tx.object, tx.note) if x)
+    d = f"{tx.op_date.strftime('%d.%m')} · " if with_date else ""
+    text = f"{d}#{tx.id} · {escape(who)} — {amounts}" + (f" · {escape(extra)}" if extra else "")
+    if tx.status == TxStatus.CANCELLED:
+        return f"<s>{text}</s> — <i>отменена</i>"
+    return text
 
 
 async def daily_report_text(session: AsyncSession, day: date) -> str:
@@ -299,7 +331,6 @@ async def daily_report_text(session: AsyncSession, day: date) -> str:
 
 async def period_report_text(session: AsyncSession, start: date, end: date, daily: bool = False, title: str = "") -> str:
     summary = await ledger.period_summary(session, start, end)
-    groups = await by_group(session, start, end)
     cats = await by_category(session, start, end)
     emp = await by_person(session, "employee", start, end)
     par = await by_person(session, "partner", start, end)
@@ -307,107 +338,90 @@ async def period_report_text(session: AsyncSession, start: date, end: date, dail
     counts = await op_count(session, start, end)
     top = await top_payments(session, start, end, 5)
 
-    lines: list[str] = []
     if daily:
-        lines.append(f"<b>{APP_NAME} — Ежедневный финансовый отчёт</b>")
-        lines.append(f"<b>Дата:</b> {fmt_date(start)}")
+        lines = [f"<b>Ежедневный отчёт · {fmt_date(start)}</b>"]
+        begin, finish = "Начало дня", "Конец дня"
     else:
-        lines.append(f"<b>{APP_NAME} — Финансовый отчёт</b>")
-        lines.append(f"<b>Период:</b> {title or ''} {fmt_date(start)} — {fmt_date(end)}".replace("  ", " "))
+        lines = [f"<b>Отчёт за период · {escape(title or 'Период')}</b>", f"{fmt_date(start)} — {fmt_date(end)}"]
+        begin, finish = "Начало периода", "Конец периода"
+
     for cur, cd in summary.items():
-        lines.append("")
-        lines.append(f"<b>{cur}</b>")
-        lines.append(f"Начальный остаток: {fmt_money(cd.opening, cur)}")
-        lines.append(f"Приход: {fmt_money(cd.income, cur)}")
-        lines.append(f"Расход: {fmt_money(cd.expense, cur)}")
+        rows = [(begin, fmt_money(cd.opening, cur)), ("Приход", signed(cd.income, cur, "+")),
+                ("Расход", signed(cd.expense, cur, "−"))]
         if cd.transfer_in or cd.transfer_out:
-            lines.append(f"Переводы: +{fmt_number(cd.transfer_in)} / −{fmt_number(cd.transfer_out)}")
+            rows.append(("Переводы", signed(cd.transfer_in - cd.transfer_out, cur,
+                                            "+" if cd.transfer_in >= cd.transfer_out else "−")))
         if cd.adjustment:
-            lines.append(f"Корректировки остатка: {fmt_money(cd.adjustment, cur)}")
-        lines.append(f"<b>Конечный расчётный остаток: {fmt_money(cd.closing, cur)}</b>")
+            rows.append(("Корректировка", signed(cd.adjustment, cur, "+" if cd.adjustment > 0 else "−")))
+        lines += ["", f"<b>{cur}</b>", ledger_block(rows, (finish, fmt_money(cd.closing, cur)))]
 
-    lines.append("")
-    lines.append("<b>Расходы по категориям</b>")
-    if cats:
-        for g, name, t, cnt in cats:
-            label = GROUP_LABEL.get(g, g) if g != "other" else f"Прочие: {name}"
-            lines.append(f"• {escape(label)}: {fmt_totals(t)} ({cnt})")
-    else:
-        lines.append("— нет расходов")
+    lines += ["", "<b>Расходы по категориям</b>"]
+    for g, name, t, cnt in cats:
+        label = GROUP_LABEL.get(g, g) if g != "other" else f"Прочие: {name}"
+        lines.append(f"{escape(label)} — {fmt_out(t)} ({cnt})")
+    if not cats:
+        lines.append("<i>Расходов нет</i>")
 
-    def people(title_: str, rows) -> None:
-        lines.append("")
-        lines.append(f"<b>{title_}</b>")
-        if not rows:
-            lines.append("—")
-        for name, t, cnt in rows[:15]:
-            lines.append(f"• {escape(name)}: {fmt_totals(t)} ({cnt})")
-        if len(rows) > 15:
-            lines.append(f"… и ещё {len(rows) - 15}")
+    for title_, rows_ in (("Сотрудникам", emp), ("Партнёрам", par), ("Сборщикам", asm)):
+        if not rows_:
+            continue
+        lines += ["", f"<b>Выплаты {title_.lower()}</b>"]
+        lines += [f"{escape(name)} — {fmt_out(t)}" + (f" ({cnt})" if cnt > 1 else "") for name, t, cnt in rows_[:15]]
+        if len(rows_) > 15:
+            lines.append(f"<i>и ещё {len(rows_) - 15}</i>")
 
-    people("Выплаты сотрудникам", emp)
-    people("Выплаты партнёрам", par)
-    people("Выплаты сборщикам", asm)
-    lines.append("")
-    lines.append(f"<b>Прочие расходы:</b> {fmt_totals(groups.get('other', {}))}")
-    lines.append("")
-    total_ops = sum(counts.values())
-    lines.append(
-        f"<b>Количество операций:</b> {total_ops} "
-        f"(расходов {counts.get('expense', 0)}, приходов {counts.get('income', 0)}, переводов {counts.get('transfer', 0)})"
-    )
     if top:
-        lines.append("")
-        lines.append("<b>Крупнейшие платежи</b>")
-        for tx in top:
-            lines.append("• " + tx_line(tx, with_date=not daily))
+        lines += ["", "<b>Крупнейшие платежи</b>"] + [tx_line(tx, with_date=not daily) for tx in top]
 
-    # расхождение с фактическим остатком
     disc = []
     for cur, cd in summary.items():
         for row in cd.accounts:
             if row.closing_actual is not None:
                 diff = row.closing_actual - row.closing
-                mark = "✅" if diff == 0 else "⚠️"
-                disc.append(f"{mark} {escape(row.account_name)}: факт {fmt_money(row.closing_actual, cur)}, "
-                            f"расчёт {fmt_money(row.closing, cur)}, расхождение {fmt_money(diff, cur)}")
-    lines.append("")
-    lines.append("<b>Расхождение с фактическим остатком</b>")
-    lines.extend(disc or ["— фактический остаток не вводился"])
+                if diff == 0:
+                    disc.append(f"✅ {escape(row.account_name)}: факт совпал с расчётом")
+                else:
+                    disc.append(f"⚠️ {escape(row.account_name)}: факт {fmt_money(row.closing_actual, cur)}, "
+                                f"расчёт {fmt_money(row.closing, cur)}, расхождение "
+                                f"<b>{signed(diff, cur, '+' if diff > 0 else '−')}</b>")
+    lines += ["", "<b>Сверка с фактом</b>"] + (disc or ["<i>Фактический остаток не вводился</i>"])
+    total_ops = sum(counts.values())
+    lines += ["", f"<i>Операций: {total_ops} — расходов {counts.get('expense', 0)}, приходов {counts.get('income', 0)}, "
+                  f"переводов {counts.get('transfer', 0)}</i>"]
     return "\n".join(lines)
 
 
 async def balances_text(session: AsyncSession, day: date) -> str:
     summary = await ledger.period_summary(session, day, day)
     rate = await ledger.current_rate(session)
-    lines = [f"<b>💰 Остаток кассы на {fmt_date(day)}</b>"]
+    lines = [f"<b>Остаток кассы · {fmt_date(day)}</b>"]
     totals_: dict[str, Decimal] = {}
+    warns: list[str] = []
     for cur, cd in summary.items():
-        lines.append("")
-        lines.append(f"<b>{cur}</b>")
-        cash_rows = [r for r in cd.accounts if r.kind != "advance"]
-        adv_rows = [r for r in cd.accounts if r.kind == "advance" and r.closing != 0]
-        for row in cash_rows:
-            warn = " ⚠️" if row.closing < 0 else ""
-            lines.append(f"• {escape(row.account_name)}: <b>{fmt_money(row.closing, cur)}</b>{warn}")
-        if adv_rows:
-            in_cash = sum((r.closing for r in cash_rows), ZERO)
-            lines.append(f"В кассе и на счетах: <b>{fmt_money(in_cash, cur)}</b>")
-            for row in adv_rows:
+        rows = []
+        for row in cd.accounts:
+            if row.kind == "advance":
+                if row.closing == 0:
+                    continue
                 name = row.account_name.replace("Подотчёт · ", "").rsplit(" (", 1)[0]
-                warn = " ⚠️ перерасход" if row.closing < 0 else ""
-                lines.append(f"💼 на руках у {escape(name)}: {fmt_money(row.closing, cur)}{warn}")
-        lines.append(f"Итого {cur}: <b>{fmt_money(cd.closing, cur)}</b>")
+                rows.append((f"На руках: {name}", fmt_money(row.closing, cur)))
+                if row.closing < 0:
+                    warns.append(f"⚠️ Перерасход подотчёта: {escape(name)}, {fmt_money(row.closing, cur)}")
+            else:
+                rows.append((row.account_name, fmt_money(row.closing, cur)))
+                if row.closing < 0:
+                    warns.append(f"⚠️ «{escape(row.account_name)}» в минусе: {fmt_money(row.closing, cur)}")
+        lines += ["", f"<b>{cur}</b>", ledger_block(rows, ("Итого", fmt_money(cd.closing, cur)))]
         totals_[cur] = cd.closing
+    if warns:
+        lines += [""] + warns
+    lines.append("")
     if rate:
         usd = totals_.get("USD", ZERO)
         uzs = totals_.get("UZS", ZERO)
-        eq_usd = usd + (uzs / rate.rate)
-        eq_uzs = usd * rate.rate + uzs
-        lines.append("")
-        lines.append(f"Курс: 1 $ = {fmt_number(rate.rate)} сум (от {fmt_date(rate.effective_date)})")
-        lines.append(f"Общий эквивалент: ≈ {fmt_money(eq_usd, 'USD')} / ≈ {fmt_money(eq_uzs, 'UZS')}")
+        lines.append(f"Курс: 1 $ = {fmt_number(rate.rate)} сум, от {fmt_date(rate.effective_date)}")
+        lines.append(f"Всего в пересчёте: ≈ {fmt_money(usd + uzs / rate.rate, 'USD')} · "
+                     f"≈ {fmt_money(usd * rate.rate + uzs, 'UZS')}")
     else:
-        lines.append("")
-        lines.append("<i>Курс не задан — общий эквивалент не рассчитывается (Настройки → Курс валют).</i>")
+        lines.append("<i>Курс не задан — общий эквивалент не считается (Настройки → Курс валют).</i>")
     return "\n".join(lines)

@@ -52,7 +52,7 @@ def to_decimal(text: str) -> Decimal | None:
 
 def fmt_number(value: Decimal, force_decimals: bool = False) -> str:
     value = q(value)
-    sign = "-" if value < 0 else ""
+    sign = "−" if value < 0 else ""  # типографский минус (U+2212), как в дизайн-системе
     value = abs(value)
     integer = int(value)
     frac = value - integer

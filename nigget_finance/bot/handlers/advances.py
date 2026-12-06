@@ -28,9 +28,9 @@ def _bal(holder: advances.Holder) -> str:
 
 async def list_holders(event, session: AsyncSession, user: User) -> None:
     rows = await advances.holders(session, only_with_money=True)
-    lines = ["💼 <b>Подотчёт — деньги на руках</b>",
+    lines = ["<b>Подотчёт — деньги на руках</b>",
              "Выдача под отчёт — не расход. Расходом станет то, о чём человек отчитается.", ""]
-    lines += [f"• <b>{h(r.name)}</b>: {_bal(r)}" + (" ⚠️ перерасход" if any(v < 0 for v in r.balance.values()) else "")
+    lines += [f"{h(r.name)} — <b>{_bal(r)}</b>" + (" ⚠️ перерасход" if any(v < 0 for v in r.balance.values()) else "")
               for r in rows] or ["Сейчас ни у кого нет денег под отчёт."]
     buttons = [(r.name, f"adv:{r.kind}:{r.id}") for r in rows]
     extra = [[("➕ Выдать под отчёт", "advgive:0")]] if can_write(user) else []
@@ -50,7 +50,7 @@ async def cb_list(cb: CallbackQuery, session: AsyncSession, user: User) -> None:
 
 async def holder_card(event, session: AsyncSession, user: User, kind: str, pid: int, edit: bool = True) -> None:
     hl = await advances.holder(session, kind, pid)
-    lines = [f"💼 <b>{h(hl.name)}</b> — подотчёт", f"На руках: <b>{_bal(hl)}</b>"]
+    lines = [f"<b>Подотчёт · {h(hl.name)}</b>", f"На руках: <b>{_bal(hl)}</b>"]
     acc_ids = [a.id for a in hl.accounts.values()]
     if acc_ids:
         txs = (await session.scalars(

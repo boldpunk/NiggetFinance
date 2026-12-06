@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import itertools
+import re
 from datetime import datetime
 from decimal import Decimal
 from typing import Any
@@ -205,7 +206,7 @@ async def test_full_day(bot_env, session, accounts):
     # отчёты и выгрузки
     await admin.send("📑 Отчёты")
     await admin.press("rep:today")
-    assert any("Ежедневный финансовый отчёт" in t for t in admin.texts())
+    assert any("Ежедневный отчёт" in t for t in admin.texts())
     await admin.click("📊 Excel")
     await admin.press(admin.button("📄 PDF"))
     await admin.press(admin.button("🖼 PNG"))
@@ -220,7 +221,7 @@ async def test_full_day(bot_env, session, accounts):
     await admin.press("his:today")
     assert "/op_1" in admin.last_text()
     await admin.send("/find Aluframe")
-    assert "найдено 1" in admin.last_text()
+    assert "Найдено: 1" in admin.last_text()
 
     # изменение и отмена операции с причиной
     await admin.send("/op_1")
@@ -283,7 +284,7 @@ async def test_debt_payment_flow(bot_env, session):
     assert "станет отрицательным" in admin.last_text()
     await admin.click("⚠️ Подтвердить всё равно")
     await admin.press("debt:list")
-    assert "долг 500 $" in admin.last_text()
+    assert "долг <b>500 $</b>" in admin.last_text()
 
 
 async def test_multiline_message_with_uzbek(bot_env, session, accounts):
@@ -393,7 +394,7 @@ async def test_objects_flow(bot_env, session, accounts):
     assert "Селхоз" in admin.last_text() and "маржа" in admin.last_text()
     oid = admin.find("obj:", "Селхоз").split(":")[1]
     await admin.press(f"obj:{oid}")
-    assert "Расходы" in admin.last_text()
+    assert "Партнёры" in admin.last_text() and "<pre>" in admin.last_text()
     # договор, клиент и срок
     await admin.press(f"objed:{oid}:contract")
     await admin.send("1000$ + 5 000 000 сум")
@@ -409,7 +410,8 @@ async def test_objects_flow(bot_env, session, accounts):
     assert "Оплата клиента" in admin.last_text() and "Объект: Селхоз" in admin.last_text()
     await admin.click("✅ Подтвердить")
     await admin.press(f"obj:{oid}")
-    assert "Клиент должен: <b>600 $</b>" in admin.last_text() and "Маржа: +100 $" in admin.last_text()
+    card = admin.last_text()
+    assert "Клиент должен: <b>600 $</b>" in card and re.search(r"Маржа +\+100 \$", card)
     await admin.press("objdebts:0")
     assert "Селхоз" in admin.last_text() and "просрочено" in admin.last_text()
     await admin.press("anp:obj:month")
@@ -504,14 +506,14 @@ async def test_advance_flow(bot_env, session, accounts):
         # выдача и возврат — не расходы; расходы — только то, о чём отчитался
         assert (await analytics.totals(s, today(), today()))["UZS"] == Decimal("1500000")
     await admin.send("💰 Остаток кассы")
-    assert "В кассе" not in admin.last_text()  # на руках ничего не осталось — отдельной строки нет
+    assert "На руках" not in admin.last_text()  # на руках ничего не осталось — отдельной строки нет
     # выдача кнопкой, в другой валюте — отдельный подотчётный счёт
     await admin.press(f"advgp:{key}")
     await admin.send("100$")
     assert "Выдача под отчёт" in admin.last_text() and "Подотчёт · Охун (USD)" in admin.last_text()
     await admin.click("✅ Подтвердить")
     await admin.send("💰 Остаток кассы")
-    assert "на руках у Охун: 100 $" in admin.last_text()
+    assert "На руках: Охун 100 $" in admin.last_text()
 
 
 async def test_receipt_photos(bot_env, session, accounts):

@@ -193,12 +193,12 @@ async def cb_debt(cb: CallbackQuery, state: FSMContext, session: AsyncSession, u
     action = parts[1]
     if action == "list":
         rows = await debts.summary(session)
-        lines = ["💳 <b>Задолженности партнёрам</b>", "Задолженность = Начислено − Оплачено", ""]
+        lines = ["<b>Долги партнёрам</b>", "Задолженность = начислено − оплачено", ""]
         for r in rows:
             if r.remaining == 0 and r.accrued == r.paid:
                 continue
-            lines.append(f"• <b>{h(r.partner.name)}</b> ({r.currency}): начислено {fmt_money(r.accrued, r.currency)}, "
-                         f"оплачено {fmt_money(r.paid, r.currency)}, <b>долг {fmt_money(r.remaining, r.currency)}</b>")
+            lines.append(f"{h(r.partner.name)} — долг <b>{fmt_money(r.remaining, r.currency)}</b>"
+                         f" <i>(начислено {fmt_money(r.accrued, r.currency)}, оплачено {fmt_money(r.paid, r.currency)})</i>")
         if len(lines) == 3:
             lines.append("Открытых задолженностей нет.")
         partners = sorted({(r.partner.id, r.partner.name) for r in rows if r.remaining > 0}, key=lambda x: x[1])
@@ -208,7 +208,7 @@ async def cb_debt(cb: CallbackQuery, state: FSMContext, session: AsyncSession, u
     if action == "p":
         pid = int(parts[2])
         rows = await debts.list_debts(session, pid, only_open=False)
-        lines = ["💳 <b>Начисления партнёру</b>", ""]
+        lines = ["<b>Начисления партнёру</b>", ""]
         buttons = []
         for r in rows:
             a = r.accrual
