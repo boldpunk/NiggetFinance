@@ -116,13 +116,13 @@ async def cb_person_add(cb: CallbackQuery, state: FSMContext, user: User) -> Non
     kind = cb.data.split(":")[1]  # type: ignore[union-attr]
     if not can_write(user) or (kind == "partner" and not is_admin(user)):
         return await deny(cb)
-    await expect(state, "person_add", kind=kind)
+    await expect(state, "person_add", pkind=kind)
     await reply(cb, f"Введите имя нового {ONE[kind]}:", edit=False)
 
 
 @on_input("person_add")
 async def input_person_add(message: Message, state: FSMContext, session: AsyncSession, user: User, aw: dict) -> None:
-    kind = aw["kind"]
+    kind = aw["pkind"]
     name = (message.text or "").strip()
     if not name or len(name) > 200:
         return await message.answer("Некорректное имя.")
@@ -155,7 +155,7 @@ async def cb_person_edit(cb: CallbackQuery, state: FSMContext, user: User) -> No
     if not is_admin(user):
         return await deny(cb)
     _, kind, pid, field = cb.data.split(":")  # type: ignore[union-attr]
-    await expect(state, "person_edit", kind=kind, pid=int(pid), field=field)
+    await expect(state, "person_edit", pkind=kind, pid=int(pid), field=field)
     prompt = ("Введите новое имя:" if field == "name"
               else "Введите синонимы через запятую (как это имя пишут в сообщениях), «-» — очистить:")
     await reply(cb, prompt, edit=False)
@@ -163,7 +163,7 @@ async def cb_person_edit(cb: CallbackQuery, state: FSMContext, user: User) -> No
 
 @on_input("person_edit")
 async def input_person_edit(message: Message, state: FSMContext, session: AsyncSession, user: User, aw: dict) -> None:
-    model = PERSON_MODEL[aw["kind"]]
+    model = PERSON_MODEL[aw["pkind"]]
     person = await session.get(model, aw["pid"])
     text = (message.text or "").strip()
     await stop_expect(state)
@@ -178,10 +178,10 @@ async def input_person_edit(message: Message, state: FSMContext, session: AsyncS
     else:
         person.aliases = "" if text == "-" else ",".join(a.strip().lower() for a in text.split(",") if a.strip())
     await session.flush()
-    await audit.log(session, user.id, "update", aw["kind"], person.id, before=before,
+    await audit.log(session, user.id, "update", aw["pkind"], person.id, before=before,
                     after={"name": person.name, "aliases": person.aliases})
     await message.answer("✅ Сохранено.")
-    await person_card(message, session, user, aw["kind"], person.id)
+    await person_card(message, session, user, aw["pkind"], person.id)
 
 
 # ----------------------------------------------------------------- задолженности
@@ -193,12 +193,12 @@ async def cb_debt(cb: CallbackQuery, state: FSMContext, session: AsyncSession, u
     action = parts[1]
     if action == "list":
         rows = await debts.summary(session)
-        lines = ["💳 <b>Задолженности партнёрам</b>", "Задолженность = Начислено − Оплачено", ""]
+        lines = ["<b>Долги партнёрам</b>", "Задолженность = начислено − оплачено", ""]
         for r in rows:
             if r.remaining == 0 and r.accrued == r.paid:
                 continue
-            lines.append(f"• <b>{h(r.partner.name)}</b> ({r.currency}): начислено {fmt_money(r.accrued, r.currency)}, "
-                         f"оплачено {fmt_money(r.paid, r.currency)}, <b>долг {fmt_money(r.remaining, r.currency)}</b>")
+            lines.append(f"{h(r.partner.name)} — долг <b>{fmt_money(r.remaining, r.currency)}</b>"
+                         f" <i>(начислено {fmt_money(r.accrued, r.currency)}, оплачено {fmt_money(r.paid, r.currency)})</i>")
         if len(lines) == 3:
             lines.append("Открытых задолженностей нет.")
         partners = sorted({(r.partner.id, r.partner.name) for r in rows if r.remaining > 0}, key=lambda x: x[1])
@@ -208,7 +208,7 @@ async def cb_debt(cb: CallbackQuery, state: FSMContext, session: AsyncSession, u
     if action == "p":
         pid = int(parts[2])
         rows = await debts.list_debts(session, pid, only_open=False)
-        lines = ["💳 <b>Начисления партнёру</b>", ""]
+        lines = ["<b>Начисления партнёру</b>", ""]
         buttons = []
         for r in rows:
             a = r.accrual

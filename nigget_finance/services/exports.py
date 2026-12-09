@@ -15,7 +15,7 @@ from .. import APP_NAME
 from ..db.models import GROUP_LABEL, TX_TYPE_LABEL, TxType
 from ..money import ZERO, fmt_money
 from ..timeutil import fmt_date, fmt_dt, now
-from . import analytics, brand, charts, debts, ledger, transactions
+from . import advances, analytics, brand, charts, debts, ledger, objects, transactions
 from .analytics import Period
 
 CHART_KINDS = [
@@ -315,6 +315,33 @@ async def excel_report(session: AsyncSession, p: Period) -> bytes:
                 value=f"Курс для справки: 1 USD = {rate.rate} UZS (от {fmt_date(rate.effective_date)}). "
                       "Суммы в разных валютах не объединяются.")
 
+    # 9. Объекты: получено, расходы, маржа за период; договор и долг клиента на сегодня
+    ws = _sheet(wb, "Объекты",
+                ["Объект", "Клиент", "Получено USD", "Расходы USD", "Маржа USD", "Получено UZS", "Расходы UZS",
+                 "Маржа UZS", "Договор USD", "Договор UZS", "Клиент должен USD", "Клиент должен UZS", "Срок оплаты",
+                 "Статус"],
+                [24, 18, 13, 13, 13, 16, 16, 16, 13, 16, 15, 17, 12, 10], cap)
+    period_rows = {f.obj.id: f for f in await objects.figures(session, start=p.start, end=p.end, status=None)}
+    for f in await objects.figures(session, status=None):
+        fp = period_rows.get(f.obj.id)
+        if not fp or not fp.ops:
+            if not (f.has_debt and f.obj.status == "active"):
+                continue
+            fp = objects.ObjectFigures(f.obj)
+        o = f.obj
+        ws.append([o.name, o.client_name, _n(fp.income.get("USD", ZERO)), _n(fp.expense.get("USD", ZERO)),
+                   _n(fp.margin("USD")), _n(fp.income.get("UZS", ZERO)), _n(fp.expense.get("UZS", ZERO)),
+                   _n(fp.margin("UZS")), o.contract_usd, o.contract_uzs, f.client_debt("USD"), f.client_debt("UZS"),
+                   o.due_date, "активен" if o.status == "active" else "закрыт"])
+        ws.cell(row=ws.max_row, column=13).number_format = "DD.MM.YYYY"
+    _finish(ws, [3, 4, 5, 6, 7, 8, 9, 10, 11, 12])
+
+    # 10. Подотчёт: деньги на руках на сегодня
+    ws = _sheet(wb, "Подотчёт", ["Кто", "На руках USD", "На руках UZS"], [30, 15, 18], cap + " · на сегодня")
+    for hl in await advances.holders(session, only_with_money=True):
+        ws.append([hl.name, _n(hl.balance.get("USD", ZERO)), _n(hl.balance.get("UZS", ZERO))])
+    _finish(ws, [2, 3])
+
     for sheet in wb.worksheets:
         sheet.sheet_view.zoomScale = 110
         sheet.page_setup.orientation = "landscape"
@@ -439,6 +466,52 @@ async def pdf_report(session: AsyncSession, p: Period) -> bytes:
              fmt_money(r.remaining, r.currency)] for r in drows
         ]
         story.append(table(data, [60, 35, 35, 40]))
+
+    obj_rows = [f for f in await objects.figures(session, start=p.start, end=p.end, status=None) if f.ops]
+    if obj_rows:
+        story.append(Paragraph("Объекты: прибыль за период", h2))
+        data = [head(["Объект", "Валюта", "Получено", "Расходы", "Маржа"])]
+        colored = []
+        for f in sorted(obj_rows, key=lambda x: (-x.margin("USD"), -x.margin("UZS"))):
+            for i, cur in enumerate(f.currencies):
+                margin = f.margin(cur)
+                data.append([f.obj.name if i == 0 else "", cur, m(f.income.get(cur), cur),
+                             m(-f.expense.get(cur, ZERO) or None, cur), fmt_money(margin, cur)])
+                if margin:
+                    colored.append(("TEXTCOLOR", (4, len(data) - 1), (4, len(data) - 1),
+                                    C["debit"] if margin < 0 else C["credit"]))
+        t = table(data, [54, 16, 36, 38, 38], money_from=2)
+        t.setStyle(TableStyle([("FONT", (4, 1), (4, -1), F["mono-med"], 8.2), ("ALIGN", (1, 0), (1, -1), "LEFT"),
+                               ("FONT", (1, 1), (1, -1), F["body"], 8.4), *colored]))
+        story.append(t)
+
+    debt_rows = await objects.client_debts(session)
+    if debt_rows:
+        story.append(Paragraph("Долги клиентов на текущую дату", h2))
+        data = [head(["Объект", "Клиент", "Договор", "Клиент должен", "Срок оплаты"])]
+        overdue_rows = []
+        for f in debt_rows:
+            for cur in ("USD", "UZS"):
+                debt = f.client_debt(cur)
+                if debt and debt > 0:
+                    data.append([f.obj.name, f.obj.client_name, fmt_money(f.obj.contract(cur), cur),  # type: ignore[arg-type]
+                                 fmt_money(debt, cur), fmt_date(f.obj.due_date) if f.obj.due_date else "—"])
+                    if f.obj.due_date and f.obj.due_date <= now().date():
+                        overdue_rows.append(("TEXTCOLOR", (3, len(data) - 1), (4, len(data) - 1), C["debit"]))
+        t = table(data, [36, 32, 34, 34, 24], money_from=2)
+        t.setStyle(TableStyle([("FONT", (4, 1), (4, -1), F["body"], 8.4), *overdue_rows]))
+        story.append(t)
+        if overdue_rows:
+            story.append(Spacer(1, 3))
+            story.append(Paragraph("Красным — срок оплаты прошёл.", small))
+
+
+    holders = await advances.holders(session, only_with_money=True)
+    if holders:
+        story.append(Paragraph("Подотчёт: деньги на руках на текущую дату", h2))
+        data = [head(["Кто", "USD", "UZS"])] + [
+            [hl.name, m(hl.balance.get("USD"), "USD"), m(hl.balance.get("UZS"), "UZS")] for hl in holders]
+        story.append(table(data, [70, 45, 50]))
 
     top = await analytics.top_payments(session, p.start, p.end, 10)
     if top:

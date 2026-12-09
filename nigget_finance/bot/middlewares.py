@@ -17,6 +17,20 @@ log = logging.getLogger(__name__)
 
 
 class AuthSessionMiddleware(BaseMiddleware):
+    @staticmethod
+    async def _refresh_menu(event: TelegramObject, data: dict[str, Any]) -> None:
+        """Telegram не обновляет клавиатуру сам: после изменения меню один раз присылаем новую."""
+        from .ui import MENU_VERSION, main_menu
+
+        state = data.get("state")
+        if not isinstance(event, Message) or state is None or (event.text or "").startswith("/start"):
+            return
+        fsm = await state.get_data()
+        if fsm.get("menu_v") == MENU_VERSION:
+            return
+        await state.update_data(menu_v=MENU_VERSION)
+        await event.answer("🔄 Меню обновлено — внизу новые кнопки.", reply_markup=main_menu())
+
     async def __call__(
         self,
         handler: Callable[[TelegramObject, dict[str, Any]], Awaitable[Any]],
@@ -47,6 +61,7 @@ class AuthSessionMiddleware(BaseMiddleware):
             data["session"] = session
             data["user"] = user
             try:
+                await self._refresh_menu(event, data)
                 return await handler(event, data)
             except TxError as e:
                 await session.rollback()

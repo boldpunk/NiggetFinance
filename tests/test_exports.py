@@ -32,7 +32,10 @@ async def test_excel_pdf_png(session, admin, accounts, directory, tmp_path):
     path.write_bytes(xlsx)
     wb = load_workbook(path)
     assert wb.sheetnames == ["Все операции", "Ежедневный отчёт", "Расходы по категориям", "Партнёры",
-                             "Сотрудники", "Сборщики", "Остатки", "Аналитика"]
+                             "Сотрудники", "Сборщики", "Остатки", "Аналитика", "Объекты", "Подотчёт"]
+    objects_sheet = wb["Объекты"]
+    names = [objects_sheet.cell(r, 1).value for r in range(4, objects_sheet.max_row)]
+    assert "Селхоз" in names and "заказ 125" in names
     ws = wb["Все операции"]
     assert ws.auto_filter.ref and ws.max_row >= 3 + 6
     pdf = await exports.pdf_report(session, p)

@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ...db.models import GROUP_LABEL, User
 from ...money import ZERO
 from ...services import analytics, exports, transactions
-from ...services.analytics import Period, fmt_totals, period_for, share
+from ...services.analytics import Period, period_for, share
 from ...timeutil import fmt_date, parse_date
 from ..flow import expect, on_input, stop_expect
 from ..ui import BTN_ANALYTICS, BTN_HISTORY, BTN_REPORTS, chunks, grid, kb, periods_kb, reply
@@ -159,6 +159,16 @@ async def cb_analytics_period(cb: CallbackQuery, state: FSMContext, session: Asy
         await send_analytics(cb, session, kind, p)
 
 
+def _period_head(title: str, p: Period) -> list[str]:
+    return [f"<b>{title}</b>", f"{escape(p.label)} · {fmt_date(p.start)} — {fmt_date(p.end)}", ""]
+
+
+def _share_line(label: str, t: dict, total: dict) -> str:
+    """«Партнёры — −1 300 $ (72%) · −12 450 000 сум (100%)»: сумма со знаком и доля в своей валюте."""
+    parts = [f"{analytics.signed(t[c], c, '−')} ({share(t[c], total[c])})" for c in ("USD", "UZS") if t.get(c)]
+    return f"{label} — " + " · ".join(parts)
+
+
 async def send_analytics(event, session: AsyncSession, kind: str, p: Period) -> None:
     if kind == "obj":
         from .objects import objects_report_text
@@ -167,41 +177,43 @@ async def send_analytics(event, session: AsyncSession, kind: str, p: Period) -> 
     lines: list[str] = []
     tot = await analytics.totals(session, p.start, p.end)
     if kind == "cat":
-        lines.append(f"🗂 <b>Расходы по категориям</b>\n{p.title}\n")
+        lines += _period_head("Расходы по категориям", p)
         groups = await analytics.by_group(session, p.start, p.end)
         for g, t in groups.items():
-            shares = ", ".join(f"{share(t[c], tot[c])} {c}" for c in ("USD", "UZS") if t.get(c))
-            lines.append(f"<b>{GROUP_LABEL[g]}</b>: {fmt_totals(t)} ({shares})")
+            lines.append(_share_line(f"<b>{GROUP_LABEL[g]}</b>", t, tot))
             if g == "other":
                 for gg, name, tt, cnt in await analytics.by_category(session, p.start, p.end):
                     if gg == "other":
-                        lines.append(f"   ◦ {escape(name)}: {fmt_totals(tt)} ({cnt})")
+                        lines.append(f"    {escape(name)} — {analytics.fmt_out(tt)} ({cnt})")
         if not groups:
-            lines.append("Нет расходов за период.")
-        lines.append(f"\n<b>Всего расходов:</b> {fmt_totals(tot)}")
+            lines.append("<i>Расходов за период нет</i>")
+        else:
+            lines += ["", "<b>Всего расходов</b>",
+                      analytics.ledger_block([(c, analytics.signed(v, c, "−")) for c, v in tot.items() if v])]
     elif kind in ("par", "emp", "asm"):
         person = {"par": "partner", "emp": "employee", "asm": "assembler"}[kind]
-        title = {"par": "🤝 Выплаты партнёрам", "emp": "👷 Выплаты сотрудникам", "asm": "🔧 Выплаты сборщикам"}[kind]
+        title = {"par": "Выплаты партнёрам", "emp": "Выплаты сотрудникам", "asm": "Выплаты сборщикам"}[kind]
         rows = await analytics.by_person(session, person, p.start, p.end)
-        lines.append(f"<b>{title}</b>\n{p.title}\n")
+        lines += _period_head(title, p)
         total: dict = {}
-        for name, t, cnt in rows:
+        for _name, t, _cnt in rows:
             for c, v in t.items():
                 total[c] = total.get(c, ZERO) + v
         for i, (name, t, cnt) in enumerate(rows, 1):
-            shares = ", ".join(share(t[c], total[c]) for c in ("USD", "UZS") if t.get(c))
-            lines.append(f"{i}. <b>{escape(name)}</b>: {fmt_totals(t)} — {cnt} опер. ({shares})")
+            lines.append(_share_line(f"{i}. {escape(name)}", t, total) + f" · {cnt} опер.")
         if not rows:
-            lines.append("Нет выплат за период.")
-        lines.append(f"\n<b>Итого:</b> {fmt_totals(total)}")
+            lines.append("<i>Выплат за период нет</i>")
+        else:
+            lines += ["", analytics.ledger_block([(c, analytics.signed(v, c, "−")) for c, v in total.items() if v],
+                                                 None)]
         if person == "partner" and rows:
             monthly = await analytics.by_person_monthly(session, "partner", p.start, p.end)
             months = sorted({m for v in monthly.values() for m in v})
             if len(months) > 1:
-                lines.append("\n<b>Динамика по месяцам</b>")
+                lines += ["", "<b>Динамика по месяцам</b>"]
                 for name, _t, _c in rows[:10]:
-                    lines.append(f"<b>{escape(name)}</b>: " + "; ".join(
-                        f"{m[5:]}.{m[2:4]} — {fmt_totals(monthly[name][m])}" for m in months if m in monthly[name]))
+                    lines.append(f"{escape(name)}: " + "; ".join(
+                        f"{m[5:]}.{m[2:4]} {analytics.fmt_out(monthly[name][m])}" for m in months if m in monthly[name]))
     await _send_long(event, "\n".join(lines), export_kb(p))
 
 
@@ -256,11 +268,12 @@ async def send_history(event, session: AsyncSession, p: Period, page: int, edit:
     txs = await transactions.list_transactions(session, p.start, p.end, include_cancelled=True, limit=PAGE,
                                                offset=page * PAGE)
     pages = max(1, (total + PAGE - 1) // PAGE)
-    lines = [f"📜 <b>Операции</b> {fmt_date(p.start)} — {fmt_date(p.end)} (всего {total}, стр. {page + 1}/{pages})", ""]
+    lines = [f"<b>История операций · {fmt_date(p.start)} — {fmt_date(p.end)}</b>",
+             f"Всего {total} · страница {page + 1} из {pages}", ""]
     for tx in txs:
         lines.append(analytics.tx_line(tx, with_date=True) + f"  /op_{tx.id}")
     if not txs:
-        lines.append("Операций нет.")
+        lines.append("<i>Операций нет</i>")
     nav = []
     if page > 0:
         nav.append(("⬅️", f"hisp:{p.encode()}:{page - 1}"))
@@ -286,11 +299,11 @@ async def input_search(message: Message, state: FSMContext, session: AsyncSessio
 
 async def do_search(message: Message, session: AsyncSession, query: str) -> None:
     txs = await transactions.search_transactions(session, query, 40)
-    lines = [f"🔎 <b>Поиск:</b> {escape(query)} — найдено {len(txs)}", ""]
+    lines = [f"<b>Поиск: {escape(query)}</b>", f"Найдено: {len(txs)}", ""]
     for tx in txs:
         lines.append(analytics.tx_line(tx, with_date=True) + f"  /op_{tx.id}")
     if not txs:
-        lines.append("Ничего не найдено.")
+        lines.append("<i>Ничего не найдено</i>")
     await _send_long(message, "\n".join(lines))
 
 

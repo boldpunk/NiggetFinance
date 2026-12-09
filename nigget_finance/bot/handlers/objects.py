@@ -31,7 +31,7 @@ def _totals(t: dict[str, Decimal], signed: bool = False) -> str:
 def _line(f: objects.ObjectFigures) -> str:
     margin = {c: f.margin(c) for c in f.currencies if f.income.get(c) or f.expense.get(c)}
     debt = {c: d for c in ("USD", "UZS") if (d := f.client_debt(c)) and d > 0}
-    line = f"• <b>{h(f.obj.name)}</b> — маржа {_totals(margin, signed=True)}"
+    line = f"<b>{h(f.obj.name)}</b> — маржа {_totals(margin, signed=True)}"
     if debt:
         overdue = f.obj.due_date and f.obj.due_date <= today()
         line += f" · клиент должен {_totals(debt)}" + (" ⚠️" if overdue else "")
@@ -40,7 +40,7 @@ def _line(f: objects.ObjectFigures) -> str:
 
 async def list_objects(event, session: AsyncSession, user: User, status: str = "active") -> None:
     rows = await objects.figures(session, status=status)
-    title = "🏗 <b>Объекты</b>" if status == "active" else "🏗 <b>Закрытые объекты</b>"
+    title = "<b>Объекты</b>" if status == "active" else "<b>Закрытые объекты</b>"
     lines = [title, "Маржа = получено от клиента − расходы по объекту. Валюты считаются отдельно.", ""]
     lines += [_line(f) for f in rows] or ["Объектов пока нет. Они появляются сами, когда в операции указан объект "
                                           "после тире: <code>300$ Aluframe — Селхоз</code>."]
@@ -68,19 +68,19 @@ async def object_card(event, session: AsyncSession, user: User, oid: int, edit: 
     if f is None:
         return await reply(event, "Объект не найден.")
     o = f.obj
-    lines = [f"🏗 <b>{h(o.name)}</b>" + (" · закрыт" if o.status == "closed" else "")]
+    lines = [f"<b>Объект · {h(o.name)}</b>" + (" · <i>закрыт</i>" if o.status == "closed" else "")]
     if o.client_name or o.client_phone:
         lines.append(f"Клиент: {h(o.client_name)}" + (f" · <code>{h(o.client_phone)}</code>" if o.client_phone else ""))
     contract = {c: v for c in ("USD", "UZS") if (v := o.contract(c))}
     if contract:
         lines.append(f"Договор: {_totals(contract)}" + (f" · оплатить до {fmt_date(o.due_date)}" if o.due_date else ""))
     for cur in f.currencies:
-        lines += ["", f"<b>{cur}</b>"]
-        lines.append(f"Получено от клиента: {fmt_signed(f.income.get(cur, ZERO), cur)}")
-        groups = [f"{GROUP_LABEL.get(g, g).lower()} {fmt_money(t[cur], cur)}" for g, t in f.by_group.items() if t.get(cur)]
-        lines.append(f"Расходы: {fmt_money(-f.expense.get(cur, ZERO), cur)}" + (f" ({', '.join(groups)})" if groups else ""))
+        rows = [("Получено", analytics.signed(f.income.get(cur, ZERO), cur, "+"))]
+        rows += [(GROUP_LABEL.get(g, g), analytics.signed(t[cur], cur, "−")) for g, t in f.by_group.items() if t.get(cur)]
         m = f.margin(cur)
-        lines.append(f"<b>Маржа: {fmt_signed(m, cur)}</b>" + (" ⚠️ в минусе" if m < 0 else ""))
+        lines += ["", f"<b>{cur}</b>", analytics.ledger_block(rows, ("Маржа", fmt_signed(m, cur)))]
+        if m < 0:
+            lines.append("⚠️ Объект в минусе")
         debt = f.client_debt(cur)
         if debt is not None:
             if debt > 0:
@@ -89,8 +89,8 @@ async def object_card(event, session: AsyncSession, user: User, oid: int, edit: 
             elif debt < 0:
                 lines.append(f"Клиент переплатил: {fmt_money(-debt, cur)}")
             else:
-                lines.append("Договор оплачен полностью ✅")
-    lines += ["", f"Операций: {f.ops}"]
+                lines.append("✅ Договор оплачен полностью")
+    lines += ["", f"<i>Операций: {f.ops}</i>"]
     rows = [[("📜 Операции", f"objops:{oid}")]]
     if can_write(user):
         rows.insert(0, [("➕ Оплата от клиента", f"objpay:{oid}")])
@@ -114,7 +114,7 @@ async def cb_ops(cb: CallbackQuery, session: AsyncSession) -> None:
     txs = (await session.scalars(select(Transaction).where(Transaction.object_id == oid)
                                  .order_by(Transaction.op_date.desc(), Transaction.id.desc()).limit(40))).unique().all()
     o = await session.get(WorkObject, oid)
-    lines = [f"📜 <b>Операции по объекту {h(o.name if o else '')}</b>", ""]  # type: ignore[union-attr]
+    lines = [f"<b>Операции по объекту · {h(o.name if o else '')}</b>", ""]  # type: ignore[union-attr]
     lines += [analytics.tx_line(t, with_date=True) + f"  /op_{t.id}" for t in txs] or ["Операций нет."]
     await reply(cb, "\n".join(lines), kb([[("⬅️ К объекту", f"obj:{oid}")]]), edit=False)
 
@@ -221,7 +221,7 @@ async def cb_status(cb: CallbackQuery, session: AsyncSession, user: User) -> Non
 @router.callback_query(F.data.startswith("objdebts:"))
 async def cb_debts(cb: CallbackQuery, session: AsyncSession) -> None:
     rows = await objects.client_debts(session)
-    lines = ["💰 <b>Долги клиентов</b>", "Договор − получено, по активным объектам. Сначала — с ближайшим сроком.", ""]
+    lines = ["<b>Долги клиентов</b>", "Договор − получено, по активным объектам. Сначала — с ближайшим сроком.", ""]
     total = {"USD": ZERO, "UZS": ZERO}
     for f in rows:
         debt = {c: d for c in ("USD", "UZS") if (d := f.client_debt(c)) and d > 0}
@@ -231,22 +231,23 @@ async def cb_debts(cb: CallbackQuery, session: AsyncSession) -> None:
         if f.obj.due_date:
             due = f" · до {fmt_date(f.obj.due_date)}" + (" ⚠️ просрочено" if f.obj.due_date <= today() else "")
         client = f" ({h(f.obj.client_name)})" if f.obj.client_name else ""
-        lines.append(f"• <b>{h(f.obj.name)}</b>{client}: {_totals(debt)}{due}")
+        lines.append(f"<b>{h(f.obj.name)}</b>{client} — {_totals(debt)}{due}")
     if not rows:
         lines.append("Клиенты никому не должны — или у объектов не задана сумма договора.")
     else:
-        lines += ["", f"<b>Итого клиенты должны:</b> {_totals(total)}"]
+        lines += ["", "<b>Итого клиенты должны</b>",
+                  analytics.ledger_block([(c, fmt_money(v, c)) for c, v in total.items() if v])]
     await reply(cb, "\n".join(lines), grid([(f.obj.name[:40], f"obj:{f.obj.id}") for f in rows], 2,
                                           [[("⬅️ Объекты", "objlist:active")]]), edit=False)
 
 
 async def objects_report_text(session: AsyncSession, p: Period) -> str:
     rows = [f for f in await objects.figures(session, start=p.start, end=p.end, status=None) if f.ops]
-    lines = [f"🏗 <b>Объекты за период</b>\n{p.title}", ""]
+    lines = ["<b>Объекты за период</b>", f"{h(p.label)} · {fmt_date(p.start)} — {fmt_date(p.end)}", ""]
     for f in sorted(rows, key=lambda x: (-x.margin("USD"), -x.margin("UZS"))):
-        lines.append(f"• <b>{h(f.obj.name)}</b>: получено {_totals(f.income)}, расходы {_totals(f.expense)}, "
-                     f"маржа {_totals({c: f.margin(c) for c in f.currencies}, signed=True)}")
+        lines.append(f"<b>{h(f.obj.name)}</b> — маржа {_totals({c: f.margin(c) for c in f.currencies}, signed=True)}")
+        lines.append(f"    получено {_totals(f.income, signed=True)} · расходы {analytics.fmt_out(f.expense)}")
     if not rows:
-        lines.append("За период нет операций с объектами.")
+        lines.append("<i>За период нет операций с объектами</i>")
     return "\n".join(lines)
 
