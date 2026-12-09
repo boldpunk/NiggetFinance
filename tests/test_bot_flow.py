@@ -14,7 +14,7 @@ from aiogram.client.session.base import BaseSession
 from aiogram.methods import TelegramMethod
 from aiogram.types import CallbackQuery, Chat, InlineKeyboardMarkup, Message, Update
 from aiogram.types import User as TgUser
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from nigget_finance.bot.main import build_dispatcher
 from nigget_finance.db import session as db_session
@@ -440,6 +440,50 @@ async def test_objects_flow(bot_env, session, accounts):
     before = len(admin.session.calls)
     await scheduler.remind_client_debts()
     assert any("Пора забрать оплату" in (getattr(c, "text", "") or "") for c in admin.session.calls[before:])
+
+
+async def test_clients_directory(bot_env, session, accounts):
+    """Один клиент — два объекта: карточка клиента суммирует договоры, оплаты и долг."""
+    from nigget_finance.db.models import Client, WorkObject
+
+    admin = Harness(1)
+    for obj in ("Селхоз", "Юнусабад"):
+        await admin.send(f"100$ Aluframe — {obj}")
+        await admin.click("⚠️ Подтвердить")
+    ids = {o.name: o.id for o in (await session.scalars(select(WorkObject))).all()}
+    a, b = ids["Селхоз"], ids["Юнусабад"]
+    await admin.press(f"objed:{a}:contract")
+    await admin.send("1000$")
+    await admin.press(f"objed:{a}:client")
+    await admin.send("Ахмад ака, +998 90 123 45 67")
+    # второй объект: клиент выбирается из списка, не вводится заново
+    await admin.press(f"objed:{b}:contract")
+    await admin.send("500$")
+    await admin.press(f"objed:{b}:client")
+    pick = admin.find(f"objcl:{b}:", "Ахмад ака")
+    await admin.press(pick)
+    assert "Ахмад ака" in admin.last_text()
+    await admin.press(f"objpay:{a}")
+    await admin.send("300$")
+    await admin.click("✅ Подтвердить")
+    cid = await session.scalar(select(Client.id))
+    assert await session.scalar(select(func.count()).select_from(Client)) == 1
+    await admin.press("cl:list")
+    assert "Ахмад ака" in admin.last_text() and "объектов 2" in admin.last_text() and "1 200 $" in admin.last_text()
+    await admin.press(f"cl:{cid}")
+    card = admin.last_text()
+    assert "1 500 $" in card and "+300 $" in card and "1 200 $" in card and "Юнусабад" in card
+    # новый телефон — обновляется и в объектах
+    await admin.press(f"cled:{cid}:phone")
+    await admin.send("+998 99 000 00 00")
+    session.expire_all()
+    assert (await session.get(WorkObject, a)).client_phone == "+998 99 000 00 00"
+    # оператор видит, наблюдатель не может править
+    viewer = Harness(3)
+    await viewer.press(f"cl:{cid}")
+    assert "Ахмад ака" in viewer.last_text()
+    await viewer.press(f"cled:{cid}:name")
+    assert not any("Новое имя" in t for t in viewer.texts())
 
 
 async def test_owner_notifications(bot_env, session, accounts):
