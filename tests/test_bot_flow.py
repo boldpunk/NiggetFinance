@@ -148,6 +148,9 @@ class Harness:
 async def bot_env(session):
     db_session.init_engine(TEST_URL)
     yield
+    from nigget_finance.bot import alerts
+
+    alerts._bot = None
     await db_session.get_engine().dispose()
 
 
@@ -799,3 +802,56 @@ async def test_bank_statement_reconciliation(bot_env, session, accounts):
     # непонятный файл — понятное сообщение
     await admin.send_document("other.csv", "просто текст\nбез таблицы".encode())
     assert "Не нашёл в файле столбцы" in admin.last_text()
+
+
+# ----------------------------------------------------------- оповещения о сбоях
+
+
+def _alerts(h: Harness) -> list[str]:
+    return [c.text for c in h.session.calls
+            if type(c).__name__ == "SendMessage" and "Сбой в боте" in (c.text or "") and c.chat_id == 1]
+
+
+async def test_handler_error_alerts_owner_once(bot_env, session, accounts, monkeypatch):
+    from nigget_finance.bot import alerts
+    from nigget_finance.bot.handlers import objects as objects_handlers
+
+    async def boom(*a, **kw):
+        raise RuntimeError("тестовый сбой")
+
+    monkeypatch.setattr(objects_handlers.objects, "figures", boom)
+    op = Harness(2)  # оператор нажал кнопку — сломалось
+    alerts.init(op.bot)
+    await op.send("🏗 Объекты")
+    assert any("Что-то пошло не так" in t for t in op.texts())
+    sent = _alerts(op)
+    assert len(sent) == 1
+    assert "RuntimeError: тестовый сбой" in sent[0] and "Объекты" in sent[0] and "Где:" in sent[0]
+    # повтор той же ошибки — без второго сообщения
+    await op.send("🏗 Объекты")
+    assert len(_alerts(op)) == 1
+
+
+async def test_job_error_and_crash_restart(bot_env, session, accounts):
+    from nigget_finance.bot import alerts, scheduler
+
+    h = Harness(1)
+    alerts.init(h.bot)
+
+    class Ev:
+        job_id = "rate"
+        exception = ValueError("cbu.uz не ответил")
+
+    scheduler.on_job_error(Ev())  # type: ignore[arg-type]
+    for t in list(alerts._tasks):
+        await t
+    assert any("обновление курса ЦБ" in t and "cbu.uz" in t for t in _alerts(h))
+
+    # штатный запуск и остановка — без оповещения
+    await alerts.mark_started()
+    await alerts.mark_stopped()
+    await alerts.mark_started()
+    assert not any("аварийной" in t for t in _alerts(h))
+    # процесс убили без mark_stopped — следующий старт сообщает
+    await alerts.mark_started()
+    assert any("аварийной остановки" in t for t in _alerts(h))
