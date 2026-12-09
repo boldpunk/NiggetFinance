@@ -360,11 +360,19 @@ async def _commit_draft(session: AsyncSession, user: User, d: TxDraft) -> tuple[
         if not ok:
             raise TxError(why)
         tx = await update_from_draft(session, tx, d, user)
-        return tx, f"✅ Операция #{tx.id} изменена (версия {tx.version}).", "updated"
+        return tx, f"✅ Операция #{tx.id} изменена (версия {tx.version})." + await _learn(session, d, user), "updated"
     tx, created = await save_draft(session, d, user)
     if created:
-        return tx, f"✅ Сохранено. Операция #{tx.id}.", "created"
+        return tx, f"✅ Сохранено. Операция #{tx.id}." + await _learn(session, d, user), "created"
     return tx, f"ℹ️ Эта операция уже сохранена ранее: #{tx.id}.", "existing"
+
+
+async def _learn(session: AsyncSession, d: TxDraft, user: User) -> str:
+    """Запоминает уточнения человека; возвращает строку для сообщения («Запомнил: …»)."""
+    from ...services import learning
+
+    learned = await learning.apply(session, d, user)
+    return ("\nЗапомнил: " + "; ".join(h(x) for x in learned) + " — в следующий раз спрашивать не буду.") if learned else ""
 
 
 async def _notify(cb: CallbackQuery, session: AsyncSession, user: User, tx: Transaction, what: str) -> None:

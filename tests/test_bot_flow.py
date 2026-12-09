@@ -638,3 +638,37 @@ async def test_errors_are_reported_and_menu_refreshes(bot_env, session, monkeypa
 
     assert any(isinstance(c, AnswerCallbackQuery) and "что-то пошло не так" in (c.text or "").lower()
                for c in admin.session.calls)
+
+
+async def test_bot_learns_from_corrections(bot_env, session, accounts):
+    """Пункт 1: бот спрашивает «Бобуру — это Бобур лабо?», запоминает написание и слово категории."""
+    from nigget_finance.db.models import Category, Employee
+
+    admin = Harness(1)
+    await admin.send("300$ Бобур лабо — зарплата")
+    await admin.click("⚠️ Подтвердить")
+    # другое написание — бот спрашивает, а не создаёт нового сотрудника
+    await admin.send("100$ Бобурга бердим")
+    assert "это кто-то из знакомых" in admin.last_text()
+    await admin.click("Сотрудник: Бобур лабо")
+    assert "Зарплата" in admin.last_text() and "Бобур лабо" in admin.last_text()
+    await admin.click("⚠️ Подтвердить")
+    assert "Запомнил: «бобур» — это Бобур лабо" in admin.last_text()  # основа без «-га» — узнаётся в любом падеже
+    # в следующий раз — сразу
+    await admin.send("50$ Бобурга бердим")
+    assert "знакомых" not in admin.last_text() and "Сотрудник: <b>Бобур лабо</b>" in admin.last_text()
+    await admin.click("⚠️ Подтвердить")
+    async with db_session.session_scope() as s:
+        assert len((await s.scalars(select(Employee))).all()) == 1  # дублей нет
+
+    # незнакомое слово → человек выбрал категорию → бот запомнил слово
+    await admin.send("80 000 сум канцтовар ручки")
+    await admin.click("📦 Прочий расход")
+    await admin.click("Хозяйственные")
+    await admin.click("⚠️ Подтвердить")
+    assert "Запомнил: «канцтовар» — это Хозяйственные расходы" in admin.last_text()
+    await admin.send("40 000 сум канцтовар бумага")
+    assert "Прочие расходы → Хозяйственные расходы" in admin.last_text()
+    async with db_session.session_scope() as s:
+        cat = await s.scalar(select(Category).where(Category.name == "Хозяйственные расходы"))
+        assert "канцтовар" in cat.keyword_list

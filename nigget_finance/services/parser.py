@@ -499,6 +499,7 @@ def parse_message(
             draft.counterparty_name = name
         else:
             draft.unknown_name = name
+        draft.typed_name = name
     elif name_words:
         note_parts.insert(0, " ".join(name_words))
 
@@ -541,3 +542,63 @@ def split_spoken(text: str) -> list[str]:
         ops[1] = ops[0] + " " + ops[1]
         ops = ops[1:]
     return ops or [text]
+
+
+# ----------------------------------------------------------------- похожие имена (обучение)
+
+def _common_prefix(a: str, b: str) -> int:
+    n = 0
+    for x, y in zip(a, b):
+        if x != y:
+            break
+        n += 1
+    return n
+
+
+def similar_people(typed: str, directory: Directory, kind: str | None = None) -> list[CounterpartyMatch]:
+    """Знакомые люди и партнёры, чьё имя похоже на написанное: «Бобуру», «Бобурга» → «Бобур лабо».
+    Похожими считаются слова с общим началом от 4 букв, отличающиеся только окончанием (до 3 букв)."""
+    words = [w for w in norm(typed).split() if len(w) >= 3]
+    if not words:
+        return []
+    first = words[0]
+    out: list[CounterpartyMatch] = []
+    for k in ("employee", "assembler", "partner"):
+        if kind and k != kind:
+            continue
+        for e in directory.people(k):
+            variants = [norm(e.name), *(norm(a) for a in e.aliases)]
+            if any(v == norm(typed) for v in variants):
+                continue
+            for v in variants:
+                for w in v.split():
+                    cp = _common_prefix(first, w)
+                    if cp >= 4 and cp >= min(len(first), len(w)) - 3:
+                        out.append(CounterpartyMatch(k, e.id, e.name))
+                        break
+                else:
+                    continue
+                break
+    return out[:6]
+
+
+MONTHS = {"январь", "января", "февраль", "февраля", "март", "марта", "апрель", "апреля", "май", "мая", "июнь",
+          "июня", "июль", "июля", "август", "августа", "сентябрь", "сентября", "октябрь", "октября", "ноябрь",
+          "ноября", "декабрь", "декабря", "сегодня", "вчера", "неделя", "неделю", "месяц", "месяца"}
+LEARN_SKIP = NOTE_WORDS | STOP_WORDS | INCOME_WORDS | EXPENSE_WORDS | RETURN_WORDS | OBJECT_MARKERS | MONTHS
+
+
+def learnable_word(text: str, directory: Directory) -> str | None:
+    """Первое содержательное слово из текста, которое можно запомнить как ключевое для категории."""
+    known = {norm(k) for c in directory.categories for k in c.keywords}
+    words = [norm(w) for w in WORD.findall(text or "")]
+    if any(w in known for w in words):  # слово уже что-то значит — не учим поверх
+        return None
+    for raw in WORD.findall(text or ""):
+        w = norm(raw)
+        if len(w) < 4 or not w.isalpha() or w in LEARN_SKIP or w in known:
+            continue
+        if any(ws & {w} for ws in ACCOUNT_HINTS.values()):
+            continue
+        return w
+    return None

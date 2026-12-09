@@ -35,6 +35,16 @@ def next_question(d: TxDraft, directory: Directory) -> Question | None:
                 [("USD", "USD ($)"), ("UZS", "UZS (сум)")],
             )
 
+    typed = d.unknown_name or (d.counterparty_name if d.counterparty_kind and not d.counterparty_id else None)
+    if typed and not d.similar_checked:
+        from .parser import similar_people
+
+        cands = similar_people(typed, directory, None if d.unknown_name else d.counterparty_kind)
+        if cands:
+            opts = [(f"{m.kind}:{m.id}", f"{KIND_LABEL[m.kind]}: {m.name}") for m in cands]
+            opts.append(("new", "Нет, это другой человек"))
+            return Question("similar", f"«<b>{typed}</b>» — это кто-то из знакомых?", opts, columns=1)
+
     if d.unknown_name and d.type is None:
         opts = [("employee", "👷 Сотрудник (зарплата)"), ("assembler", "🔧 Сборщик"), ("partner", "🤝 Партнёр"),
                 ("other", "📦 Прочий расход"), ("income", "➕ Это приход")]
@@ -157,6 +167,25 @@ def apply_answer(d: TxDraft, key: str, value: str, directory: Directory) -> None
         d.ambiguous = []
         if d.type != "income":
             d.group = KIND_TO_GROUP[kind]
+    elif key == "similar":
+        if value == "new":
+            d.similar_checked = True
+            return
+        kind, pid = value.split(":")
+        p = next((x for x in directory.people(kind) if x.id == int(pid)), None)
+        typed = d.unknown_name or d.counterparty_name or ""
+        d.counterparty_kind, d.counterparty_id = kind, int(pid)
+        d.counterparty_name = p.name if p else typed
+        d.unknown_name = None
+        d.similar_checked = True
+        d.learn_alias = {"kind": kind, "id": int(pid), "alias": typed.lower()}
+        if d.type is None:
+            d.type = "expense"
+        if d.type == "expense" and (d.group is None or d.group in GROUP_TO_KIND):
+            d.group = KIND_TO_GROUP[kind]
+        elif d.type == "income" and d.category_id is None:
+            target = "возврат от партнёра" if kind == "partner" else "возврат от сотрудника"
+            d.category_id = next((c.id for c in directory.categories_of("income") if c.name.lower() == target), None)
     elif key == "who":
         name = d.unknown_name
         d.unknown_name = None
@@ -194,6 +223,8 @@ def apply_answer(d: TxDraft, key: str, value: str, directory: Directory) -> None
             p = next((x for x in directory.people(kind) if x.id == int(pid)), None)
             d.counterparty_kind, d.counterparty_id = kind, int(pid)
             d.counterparty_name = p.name if p else None
+            if d.typed_name and p and d.typed_name.lower() != p.name.lower():
+                d.learn_alias = {"kind": kind, "id": p.id, "alias": d.typed_name.lower()}
         else:
             name = value.strip()
             kind = GROUP_TO_KIND[d.group or "salary"]
@@ -206,3 +237,7 @@ def apply_answer(d: TxDraft, key: str, value: str, directory: Directory) -> None
         c = directory.category(d.category_id)
         if c:
             d.group = c.group
+            from .parser import learnable_word
+
+            word = learnable_word(d.note, directory)
+            d.learn_keyword = {"category_id": c.id, "word": word} if word else None

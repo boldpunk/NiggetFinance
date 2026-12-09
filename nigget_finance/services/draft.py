@@ -76,6 +76,11 @@ class TxDraft:
     hint_text: str = ""
     # фото чеков: [{"file_id", "file_unique_id", "kind"}]
     attachments: list = field(default_factory=list)
+    # обучение на исправлениях
+    typed_name: str | None = None       # имя, как его написал человек (если в справочнике не нашлось)
+    similar_checked: bool = False       # вопрос «это кто-то из знакомых?» уже задан
+    learn_alias: dict | None = None     # {"kind", "id", "alias"} — запомнить написание имени
+    learn_keyword: dict | None = None   # {"category_id", "word"} — запомнить слово для категории
 
     # --- сериализация для хранилища FSM ---
     def to_dict(self) -> dict[str, Any]:
