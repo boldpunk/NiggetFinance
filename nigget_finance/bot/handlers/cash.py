@@ -247,6 +247,7 @@ async def menu_balance(message: Message, state: FSMContext, session: AsyncSessio
     rows = []
     if can_write(user):
         rows.append([("🔁 Перевод между счетами", "trf:start")])
+        rows.append([("🏦 Сверить с выпиской банка", "stmt:start:0")])
     if is_admin(user):
         rows.append([("🛠 Корректировка остатка", "corr:start")])
     rows.append([("📋 История открытий кассы", "cashhist:0")])

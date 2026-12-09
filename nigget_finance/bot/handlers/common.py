@@ -121,11 +121,16 @@ def _file_of(message: Message) -> dict | None:
 
 
 @fallback.message(F.photo | F.document)
-async def on_photo(message: Message, state: FSMContext, session: AsyncSession, user: User) -> None:
-    """Фото чека: с подписью — операция по подписи с прикреплённым фото; без подписи — ждём текст операции."""
+async def on_photo(message: Message, state: FSMContext, session: AsyncSession, user: User, bot: Bot) -> None:
+    """Фото чека: с подписью — операция по подписи с прикреплённым фото; без подписи — ждём текст операции.
+    Файл .xlsx / .csv — банковская выписка для сверки."""
+    from .statements import handle_statement_file, is_statement_file
+
+    if is_statement_file(message):
+        return await handle_statement_file(message, state, session, user, bot)
     f = _file_of(message)
     if f is None:
-        return await message.answer("Принимаю фото и PDF чеков. Другие файлы бот не обрабатывает.")
+        return await message.answer("Принимаю фото и PDF чеков, а также выписки банка (.xlsx, .csv).")
     if not can_write(user):
         return await message.answer("У вас доступ только для просмотра отчётов и остатков.")
     data = await state.get_data()

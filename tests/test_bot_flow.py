@@ -39,6 +39,7 @@ class FakeSession(BaseSession):
     def __init__(self) -> None:
         super().__init__()
         self.calls: list[TelegramMethod] = []
+        self.file_bytes = b"OggS"  # что «скачается» при bot.download
 
     async def make_request(self, bot, method, timeout=None) -> Any:  # noqa: ANN001
         self.calls.append(method)
@@ -53,7 +54,7 @@ class FakeSession(BaseSession):
         return True
 
     async def stream_content(self, *a, **k):
-        yield b"OggS"
+        yield self.file_bytes
 
     async def close(self) -> None:
         pass
@@ -108,6 +109,14 @@ class Harness:
         original = Message(message_id=next(_ids), date=datetime.now(), chat=self.chat, from_user=bot_user, text=bot_text)
         msg = Message(message_id=next(_ids), date=datetime.now(), chat=self.chat, from_user=self.user, text=text,
                       reply_to_message=original)
+        await self.dp.feed_update(self.bot, Update(update_id=next(_ids), message=msg))
+
+    async def send_document(self, name: str, data: bytes, mime: str = "text/csv") -> None:
+        from aiogram.types import Document
+
+        self.session.file_bytes = data
+        msg = Message(message_id=next(_ids), date=datetime.now(), chat=self.chat, from_user=self.user,
+                      document=Document(file_id=f"doc-{name}", file_unique_id=name, file_name=name, mime_type=mime))
         await self.dp.feed_update(self.bot, Update(update_id=next(_ids), message=msg))
 
     async def send_voice(self) -> None:
@@ -714,3 +723,35 @@ async def test_correct_by_reply(bot_env, session, accounts):
     # ответ на сообщение без номера операции — обычная операция
     await admin.reply_to("Доброе утро!", "50 000 сум обед")
     assert "Обед и питание" in admin.last_text()
+
+
+async def test_bank_statement_reconciliation(bot_env, session, accounts):
+    """Пункт 3: выписка → счёт → «нет в боте» с кнопкой «Записать» (дата и счёт из выписки)."""
+    from datetime import timedelta
+
+    admin = Harness(1)
+    y = today() - timedelta(days=1)
+    await admin.send("450 000 сум Aluframe (карта)")
+    await admin.click("⚠️ Подтвердить")
+    csv_data = (f"Дата;Описание;Сумма\n{today():%d.%m.%Y};ALUFRAME;-450 000,00\n"
+                f"{y:%d.%m.%Y};YANDEX GO 77;-35 000,00\n").encode("utf-8")
+    await admin.send_document("vypiska.csv", csv_data)
+    assert "Выписка: <b>2</b> операций" in admin.last_text()
+    await admin.click("Банковская карта")
+    result = admin.last_text()
+    assert "Совпало: 1 из 2" in result and "Нет в боте: 1" in result and "YANDEX GO 77" in result
+    await admin.click("📝 Записать 1")
+    card = admin.last_text()
+    assert "35 000 сум" in card and "Банковская карта" in card and f"{y:%d.%m.%Y}" in card
+    assert "Транспорт" in card  # «yandex» — ключевое слово транспорта
+    await admin.click("⚠️ Подтвердить")
+    async with db_session.session_scope() as s:
+        tx = await s.scalar(select(Transaction).order_by(Transaction.id.desc()))
+        assert tx.op_date == y and tx.items[0].account_id == accounts["Банковская карта"].id
+    # повторная сверка — всё сходится
+    await admin.send_document("vypiska.csv", csv_data)
+    await admin.click("Банковская карта")
+    assert "Всё сходится" in admin.last_text()
+    # непонятный файл — понятное сообщение
+    await admin.send_document("other.csv", "просто текст\nбез таблицы".encode())
+    assert "Не нашёл в файле столбцы" in admin.last_text()

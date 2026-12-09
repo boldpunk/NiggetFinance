@@ -144,6 +144,7 @@ async def start_from_text(
     *, forced_type: str | None = None, forced_group: str | None = None, forced_category_id: int | None = None,
     op_date=None, backdated: bool = False, preset_object: str | None = None,
     advance_accounts: dict[str, int] | None = None, attachments: list[dict] | None = None,
+    source_line_base: int = 0,
 ) -> None:
     """preset_object — объект по умолчанию (оплата из карточки объекта); advance_accounts — {валюта: счёт}
     подотчёта (сотрудник отчитывается); attachments — фото чеков, которые прикрепятся к операции."""
@@ -182,7 +183,7 @@ async def start_from_text(
             d.attachments = list(attachments)
         d.source_chat_id = message.chat.id
         d.source_message_id = message.message_id
-        d.source_line = i
+        d.source_line = source_line_base + i
         d.op_date = op_date or today()
         d.is_backdated = backdated
         did = str(message.message_id) if len(parts) == 1 else f"{message.message_id}_{i}"
