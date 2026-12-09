@@ -98,6 +98,14 @@ async def on_text(message: Message, state: FSMContext, session: AsyncSession, us
     if not can_write(user):
         await message.answer("У вас доступ только для просмотра отчётов и остатков.")
         return
+    rt = message.reply_to_message
+    if rt is not None and rt.from_user is not None and rt.from_user.is_bot:
+        from ...services.corrections import tx_id_from
+        from .ops import correct_by_reply
+
+        tx_id = tx_id_from(rt.text or rt.caption)
+        if tx_id is not None:
+            return await correct_by_reply(message, state, session, user, tx_id)
     await start_from_text(message, state, session, user, message.text or "",
                           attachments=await take_pending_files(state))
 

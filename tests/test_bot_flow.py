@@ -102,6 +102,14 @@ class Harness:
         msg = Message(message_id=next(_ids), date=datetime.now(), chat=self.chat, from_user=self.user, text=text)
         await self.dp.feed_update(self.bot, Update(update_id=next(_ids), message=msg))
 
+    async def reply_to(self, bot_text: str, text: str) -> None:
+        """Ответ (свайп) на сообщение бота."""
+        bot_user = TgUser(id=42, is_bot=True, first_name="Nigget Finance")
+        original = Message(message_id=next(_ids), date=datetime.now(), chat=self.chat, from_user=bot_user, text=bot_text)
+        msg = Message(message_id=next(_ids), date=datetime.now(), chat=self.chat, from_user=self.user, text=text,
+                      reply_to_message=original)
+        await self.dp.feed_update(self.bot, Update(update_id=next(_ids), message=msg))
+
     async def send_voice(self) -> None:
         from aiogram.types import Voice
 
@@ -672,3 +680,37 @@ async def test_bot_learns_from_corrections(bot_env, session, accounts):
     async with db_session.session_scope() as s:
         cat = await s.scalar(select(Category).where(Category.name == "Хозяйственные расходы"))
         assert "канцтовар" in cat.keyword_list
+
+
+async def test_correct_by_reply(bot_env, session, accounts):
+    """Пункт 2: ответ на сохранённую операцию исправляет её — после подтверждения."""
+    from datetime import timedelta
+
+    admin = Harness(1)
+    await admin.send("300$ Aluframe — Селхоз")
+    await admin.click("⚠️ Подтвердить")
+    saved = admin.last_text()
+    tx_id = int(re.search(r"#(\d+)", saved).group(1))
+    # сумма
+    await admin.reply_to(saved, "350")
+    assert "Исправляю операцию" in admin.texts()[-2] and "350 $" in admin.last_text()
+    await admin.click("⚠️ Подтвердить")
+    # объект и дата
+    await admin.reply_to(saved, "это Чиланзар")
+    await admin.click("⚠️ Подтвердить")
+    await admin.reply_to(saved, "вчера")
+    await admin.click("⚠️ Подтвердить")
+    async with db_session.session_scope() as s:
+        tx = await s.get(Transaction, tx_id)
+        assert tx.items[0].amount == Decimal("350.00") and tx.object == "Чиланзар"
+        assert tx.op_date == today() - timedelta(days=1) and tx.version == 4
+    # непонятное — подсказка, отмена — с причиной
+    await admin.reply_to(saved, "ну как-то так")
+    assert "Не понял исправление" in admin.last_text()
+    await admin.reply_to(saved, "отмена")
+    await admin.send("ошибка")
+    async with db_session.session_scope() as s:
+        assert (await s.get(Transaction, tx_id)).status == "cancelled"
+    # ответ на сообщение без номера операции — обычная операция
+    await admin.reply_to("Доброе утро!", "50 000 сум обед")
+    assert "Обед и питание" in admin.last_text()

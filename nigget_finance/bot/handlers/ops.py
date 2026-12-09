@@ -682,3 +682,35 @@ async def input_cancel_reason(message: Message, state: FSMContext, session: Asyn
     from .. import notify
 
     await notify.on_changed(message.bot, session, tx, user, "cancel", message.text or "")  # type: ignore[arg-type]
+
+
+# ----------------------------------------------------------------- исправление ответом на сообщение
+
+
+async def correct_by_reply(message: Message, state: FSMContext, session: AsyncSession, user: User, tx_id: int) -> None:
+    """Ответ на сообщение с операцией: «350$», «это Селхоз», «вчера», «Aluframe», «отмена»."""
+    from ...services import corrections
+
+    tx = await session.get(Transaction, tx_id)
+    if tx is None:
+        return await message.answer("Операция не найдена.")
+    if tx.status != TxStatus.ACTIVE:
+        return await message.answer(f"Операция #{tx.id} уже отменена.")
+    ok, why = await can_edit(session, user, tx)
+    if not ok:
+        return await message.answer(f"⛔ {why}")
+    text = message.text or ""
+    if corrections.is_cancel(text):
+        await expect(state, "cancel_reason", tx_id=tx.id)
+        return await message.answer(f"Отмена операции #{tx.id}. Укажите причину (обязательно):")
+    if tx.type == "transfer":
+        return await message.answer(f"Перевод исправьте через карточку: /op_{tx.id} → «✏️ Изменить».")
+    directory = await load_directory(session)
+    d = draft_from_tx(tx)
+    changes = corrections.apply_correction(d, text, directory)
+    if not changes:
+        return await message.answer(
+            "Не понял исправление. Ответьте на операцию, например: <code>350$</code>, <code>это Селхоз</code>, "
+            "<code>вчера</code>, <code>Aluframe</code>, <code>примечание аванс</code> или <code>отмена</code>.")
+    await message.answer(f"✏️ Исправляю операцию #{tx.id}: " + "; ".join(h(c) for c in changes))
+    await show_draft(message, state, session, f"e{tx.id}", d, directory)
