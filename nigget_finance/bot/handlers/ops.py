@@ -144,6 +144,7 @@ async def start_from_text(
     *, forced_type: str | None = None, forced_group: str | None = None, forced_category_id: int | None = None,
     op_date=None, backdated: bool = False, preset_object: str | None = None,
     advance_accounts: dict[str, int] | None = None, attachments: list[dict] | None = None,
+    source_line_base: int = 0,
 ) -> None:
     """preset_object — объект по умолчанию (оплата из карточки объекта); advance_accounts — {валюта: счёт}
     подотчёта (сотрудник отчитывается); attachments — фото чеков, которые прикрепятся к операции."""
@@ -182,7 +183,7 @@ async def start_from_text(
             d.attachments = list(attachments)
         d.source_chat_id = message.chat.id
         d.source_message_id = message.message_id
-        d.source_line = i
+        d.source_line = source_line_base + i
         d.op_date = op_date or today()
         d.is_backdated = backdated
         did = str(message.message_id) if len(parts) == 1 else f"{message.message_id}_{i}"
@@ -360,11 +361,19 @@ async def _commit_draft(session: AsyncSession, user: User, d: TxDraft) -> tuple[
         if not ok:
             raise TxError(why)
         tx = await update_from_draft(session, tx, d, user)
-        return tx, f"✅ Операция #{tx.id} изменена (версия {tx.version}).", "updated"
+        return tx, f"✅ Операция #{tx.id} изменена (версия {tx.version})." + await _learn(session, d, user), "updated"
     tx, created = await save_draft(session, d, user)
     if created:
-        return tx, f"✅ Сохранено. Операция #{tx.id}.", "created"
+        return tx, f"✅ Сохранено. Операция #{tx.id}." + await _learn(session, d, user), "created"
     return tx, f"ℹ️ Эта операция уже сохранена ранее: #{tx.id}.", "existing"
+
+
+async def _learn(session: AsyncSession, d: TxDraft, user: User) -> str:
+    """Запоминает уточнения человека; возвращает строку для сообщения («Запомнил: …»)."""
+    from ...services import learning
+
+    learned = await learning.apply(session, d, user)
+    return ("\nЗапомнил: " + "; ".join(h(x) for x in learned) + " — в следующий раз спрашивать не буду.") if learned else ""
 
 
 async def _notify(cb: CallbackQuery, session: AsyncSession, user: User, tx: Transaction, what: str) -> None:
@@ -674,3 +683,35 @@ async def input_cancel_reason(message: Message, state: FSMContext, session: Asyn
     from .. import notify
 
     await notify.on_changed(message.bot, session, tx, user, "cancel", message.text or "")  # type: ignore[arg-type]
+
+
+# ----------------------------------------------------------------- исправление ответом на сообщение
+
+
+async def correct_by_reply(message: Message, state: FSMContext, session: AsyncSession, user: User, tx_id: int) -> None:
+    """Ответ на сообщение с операцией: «350$», «это Селхоз», «вчера», «Aluframe», «отмена»."""
+    from ...services import corrections
+
+    tx = await session.get(Transaction, tx_id)
+    if tx is None:
+        return await message.answer("Операция не найдена.")
+    if tx.status != TxStatus.ACTIVE:
+        return await message.answer(f"Операция #{tx.id} уже отменена.")
+    ok, why = await can_edit(session, user, tx)
+    if not ok:
+        return await message.answer(f"⛔ {why}")
+    text = message.text or ""
+    if corrections.is_cancel(text):
+        await expect(state, "cancel_reason", tx_id=tx.id)
+        return await message.answer(f"Отмена операции #{tx.id}. Укажите причину (обязательно):")
+    if tx.type == "transfer":
+        return await message.answer(f"Перевод исправьте через карточку: /op_{tx.id} → «✏️ Изменить».")
+    directory = await load_directory(session)
+    d = draft_from_tx(tx)
+    changes = corrections.apply_correction(d, text, directory)
+    if not changes:
+        return await message.answer(
+            "Не понял исправление. Ответьте на операцию, например: <code>350$</code>, <code>это Селхоз</code>, "
+            "<code>вчера</code>, <code>Aluframe</code>, <code>примечание аванс</code> или <code>отмена</code>.")
+    await message.answer(f"✏️ Исправляю операцию #{tx.id}: " + "; ".join(h(c) for c in changes))
+    await show_draft(message, state, session, f"e{tx.id}", d, directory)

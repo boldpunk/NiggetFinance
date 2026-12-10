@@ -154,3 +154,16 @@ def test_split_spoken():
     assert split_spoken("300$ плюс 450 000 сум Aluframe Селхоз") == ["300$ плюс 450 000 сум Aluframe Селхоз"]
     assert split_spoken("500$ Охун ещё аванс") == ["500$ Охун ещё аванс"]
     assert split_spoken("1.5 млн сум такси") == ["1500000 сум такси"]
+
+
+async def test_apply_correction(directory):
+    from nigget_finance.services.corrections import apply_correction, tx_id_from
+
+    d = parse_message("300$ Aluframe — Селхоз", directory)
+    assert apply_correction(d, "Blum", directory) == ["получатель → Blum"] and d.counterparty_name == "Blum"
+    assert apply_correction(d, "Жасур ака", directory) and d.unknown_name == "Жасур ака"
+    assert apply_correction(d, "как-то не так", directory) == []
+    assert apply_correction(d, "примечание аванс", directory) and d.note == "аванс"
+    assert apply_correction(d, "1 200 000 сум", directory) and d.amounts[0].currency == "UZS"
+    assert tx_id_from("✅ Сохранено. Операция #14.") == 14
+    assert tx_id_from("#3 · Blum\n#4 · Охун") is None  # несколько операций — не угадываем

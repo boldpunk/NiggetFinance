@@ -14,7 +14,7 @@ from aiogram.client.session.base import BaseSession
 from aiogram.methods import TelegramMethod
 from aiogram.types import CallbackQuery, Chat, InlineKeyboardMarkup, Message, Update
 from aiogram.types import User as TgUser
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from nigget_finance.bot.main import build_dispatcher
 from nigget_finance.db import session as db_session
@@ -39,6 +39,7 @@ class FakeSession(BaseSession):
     def __init__(self) -> None:
         super().__init__()
         self.calls: list[TelegramMethod] = []
+        self.file_bytes = b"OggS"  # что «скачается» при bot.download
 
     async def make_request(self, bot, method, timeout=None) -> Any:  # noqa: ANN001
         self.calls.append(method)
@@ -53,7 +54,7 @@ class FakeSession(BaseSession):
         return True
 
     async def stream_content(self, *a, **k):
-        yield b"OggS"
+        yield self.file_bytes
 
     async def close(self) -> None:
         pass
@@ -102,6 +103,22 @@ class Harness:
         msg = Message(message_id=next(_ids), date=datetime.now(), chat=self.chat, from_user=self.user, text=text)
         await self.dp.feed_update(self.bot, Update(update_id=next(_ids), message=msg))
 
+    async def reply_to(self, bot_text: str, text: str) -> None:
+        """Ответ (свайп) на сообщение бота."""
+        bot_user = TgUser(id=42, is_bot=True, first_name="Nigget Finance")
+        original = Message(message_id=next(_ids), date=datetime.now(), chat=self.chat, from_user=bot_user, text=bot_text)
+        msg = Message(message_id=next(_ids), date=datetime.now(), chat=self.chat, from_user=self.user, text=text,
+                      reply_to_message=original)
+        await self.dp.feed_update(self.bot, Update(update_id=next(_ids), message=msg))
+
+    async def send_document(self, name: str, data: bytes, mime: str = "text/csv") -> None:
+        from aiogram.types import Document
+
+        self.session.file_bytes = data
+        msg = Message(message_id=next(_ids), date=datetime.now(), chat=self.chat, from_user=self.user,
+                      document=Document(file_id=f"doc-{name}", file_unique_id=name, file_name=name, mime_type=mime))
+        await self.dp.feed_update(self.bot, Update(update_id=next(_ids), message=msg))
+
     async def send_voice(self) -> None:
         from aiogram.types import Voice
 
@@ -131,6 +148,9 @@ class Harness:
 async def bot_env(session):
     db_session.init_engine(TEST_URL)
     yield
+    from nigget_finance.bot import alerts
+
+    alerts._bot = None
     await db_session.get_engine().dispose()
 
 
@@ -425,6 +445,50 @@ async def test_objects_flow(bot_env, session, accounts):
     assert any("Пора забрать оплату" in (getattr(c, "text", "") or "") for c in admin.session.calls[before:])
 
 
+async def test_clients_directory(bot_env, session, accounts):
+    """Один клиент — два объекта: карточка клиента суммирует договоры, оплаты и долг."""
+    from nigget_finance.db.models import Client, WorkObject
+
+    admin = Harness(1)
+    for obj in ("Селхоз", "Юнусабад"):
+        await admin.send(f"100$ Aluframe — {obj}")
+        await admin.click("⚠️ Подтвердить")
+    ids = {o.name: o.id for o in (await session.scalars(select(WorkObject))).all()}
+    a, b = ids["Селхоз"], ids["Юнусабад"]
+    await admin.press(f"objed:{a}:contract")
+    await admin.send("1000$")
+    await admin.press(f"objed:{a}:client")
+    await admin.send("Ахмад ака, +998 90 123 45 67")
+    # второй объект: клиент выбирается из списка, не вводится заново
+    await admin.press(f"objed:{b}:contract")
+    await admin.send("500$")
+    await admin.press(f"objed:{b}:client")
+    pick = admin.find(f"objcl:{b}:", "Ахмад ака")
+    await admin.press(pick)
+    assert "Ахмад ака" in admin.last_text()
+    await admin.press(f"objpay:{a}")
+    await admin.send("300$")
+    await admin.click("✅ Подтвердить")
+    cid = await session.scalar(select(Client.id))
+    assert await session.scalar(select(func.count()).select_from(Client)) == 1
+    await admin.press("cl:list")
+    assert "Ахмад ака" in admin.last_text() and "объектов 2" in admin.last_text() and "1 200 $" in admin.last_text()
+    await admin.press(f"cl:{cid}")
+    card = admin.last_text()
+    assert "1 500 $" in card and "+300 $" in card and "1 200 $" in card and "Юнусабад" in card
+    # новый телефон — обновляется и в объектах
+    await admin.press(f"cled:{cid}:phone")
+    await admin.send("+998 99 000 00 00")
+    session.expire_all()
+    assert (await session.get(WorkObject, a)).client_phone == "+998 99 000 00 00"
+    # оператор видит, наблюдатель не может править
+    viewer = Harness(3)
+    await viewer.press(f"cl:{cid}")
+    assert "Ахмад ака" in viewer.last_text()
+    await viewer.press(f"cled:{cid}:name")
+    assert not any("Новое имя" in t for t in viewer.texts())
+
+
 async def test_owner_notifications(bot_env, session, accounts):
     """Брат (второй администратор) записывает крупный расход и отменяет операцию — владелец получает уведомления."""
     from nigget_finance.db.models import Role, User as DbUser
@@ -638,3 +702,156 @@ async def test_errors_are_reported_and_menu_refreshes(bot_env, session, monkeypa
 
     assert any(isinstance(c, AnswerCallbackQuery) and "что-то пошло не так" in (c.text or "").lower()
                for c in admin.session.calls)
+
+
+async def test_bot_learns_from_corrections(bot_env, session, accounts):
+    """Пункт 1: бот спрашивает «Бобуру — это Бобур лабо?», запоминает написание и слово категории."""
+    from nigget_finance.db.models import Category, Employee
+
+    admin = Harness(1)
+    await admin.send("300$ Бобур лабо — зарплата")
+    await admin.click("⚠️ Подтвердить")
+    # другое написание — бот спрашивает, а не создаёт нового сотрудника
+    await admin.send("100$ Бобурга бердим")
+    assert "это кто-то из знакомых" in admin.last_text()
+    await admin.click("Сотрудник: Бобур лабо")
+    assert "Зарплата" in admin.last_text() and "Бобур лабо" in admin.last_text()
+    await admin.click("⚠️ Подтвердить")
+    assert "Запомнил: «бобур» — это Бобур лабо" in admin.last_text()  # основа без «-га» — узнаётся в любом падеже
+    # в следующий раз — сразу
+    await admin.send("50$ Бобурга бердим")
+    assert "знакомых" not in admin.last_text() and "Сотрудник: <b>Бобур лабо</b>" in admin.last_text()
+    await admin.click("⚠️ Подтвердить")
+    async with db_session.session_scope() as s:
+        assert len((await s.scalars(select(Employee))).all()) == 1  # дублей нет
+
+    # незнакомое слово → человек выбрал категорию → бот запомнил слово
+    await admin.send("80 000 сум канцтовар ручки")
+    await admin.click("📦 Прочий расход")
+    await admin.click("Хозяйственные")
+    await admin.click("⚠️ Подтвердить")
+    assert "Запомнил: «канцтовар» — это Хозяйственные расходы" in admin.last_text()
+    await admin.send("40 000 сум канцтовар бумага")
+    assert "Прочие расходы → Хозяйственные расходы" in admin.last_text()
+    async with db_session.session_scope() as s:
+        cat = await s.scalar(select(Category).where(Category.name == "Хозяйственные расходы"))
+        assert "канцтовар" in cat.keyword_list
+
+
+async def test_correct_by_reply(bot_env, session, accounts):
+    """Пункт 2: ответ на сохранённую операцию исправляет её — после подтверждения."""
+    from datetime import timedelta
+
+    admin = Harness(1)
+    await admin.send("300$ Aluframe — Селхоз")
+    await admin.click("⚠️ Подтвердить")
+    saved = admin.last_text()
+    tx_id = int(re.search(r"#(\d+)", saved).group(1))
+    # сумма
+    await admin.reply_to(saved, "350")
+    assert "Исправляю операцию" in admin.texts()[-2] and "350 $" in admin.last_text()
+    await admin.click("⚠️ Подтвердить")
+    # объект и дата
+    await admin.reply_to(saved, "это Чиланзар")
+    await admin.click("⚠️ Подтвердить")
+    await admin.reply_to(saved, "вчера")
+    await admin.click("⚠️ Подтвердить")
+    async with db_session.session_scope() as s:
+        tx = await s.get(Transaction, tx_id)
+        assert tx.items[0].amount == Decimal("350.00") and tx.object == "Чиланзар"
+        assert tx.op_date == today() - timedelta(days=1) and tx.version == 4
+    # непонятное — подсказка, отмена — с причиной
+    await admin.reply_to(saved, "ну как-то так")
+    assert "Не понял исправление" in admin.last_text()
+    await admin.reply_to(saved, "отмена")
+    await admin.send("ошибка")
+    async with db_session.session_scope() as s:
+        assert (await s.get(Transaction, tx_id)).status == "cancelled"
+    # ответ на сообщение без номера операции — обычная операция
+    await admin.reply_to("Доброе утро!", "50 000 сум обед")
+    assert "Обед и питание" in admin.last_text()
+
+
+async def test_bank_statement_reconciliation(bot_env, session, accounts):
+    """Пункт 3: выписка → счёт → «нет в боте» с кнопкой «Записать» (дата и счёт из выписки)."""
+    from datetime import timedelta
+
+    admin = Harness(1)
+    y = today() - timedelta(days=1)
+    await admin.send("450 000 сум Aluframe (карта)")
+    await admin.click("⚠️ Подтвердить")
+    csv_data = (f"Дата;Описание;Сумма\n{today():%d.%m.%Y};ALUFRAME;-450 000,00\n"
+                f"{y:%d.%m.%Y};YANDEX GO 77;-35 000,00\n").encode("utf-8")
+    await admin.send_document("vypiska.csv", csv_data)
+    assert "Выписка: <b>2</b> операций" in admin.last_text()
+    await admin.click("Банковская карта")
+    result = admin.last_text()
+    assert "Совпало: 1 из 2" in result and "Нет в боте: 1" in result and "YANDEX GO 77" in result
+    await admin.click("📝 Записать 1")
+    card = admin.last_text()
+    assert "35 000 сум" in card and "Банковская карта" in card and f"{y:%d.%m.%Y}" in card
+    assert "Транспорт" in card  # «yandex» — ключевое слово транспорта
+    await admin.click("⚠️ Подтвердить")
+    async with db_session.session_scope() as s:
+        tx = await s.scalar(select(Transaction).order_by(Transaction.id.desc()))
+        assert tx.op_date == y and tx.items[0].account_id == accounts["Банковская карта"].id
+    # повторная сверка — всё сходится
+    await admin.send_document("vypiska.csv", csv_data)
+    await admin.click("Банковская карта")
+    assert "Всё сходится" in admin.last_text()
+    # непонятный файл — понятное сообщение
+    await admin.send_document("other.csv", "просто текст\nбез таблицы".encode())
+    assert "Не нашёл в файле столбцы" in admin.last_text()
+
+
+# ----------------------------------------------------------- оповещения о сбоях
+
+
+def _alerts(h: Harness) -> list[str]:
+    return [c.text for c in h.session.calls
+            if type(c).__name__ == "SendMessage" and "Сбой в боте" in (c.text or "") and c.chat_id == 1]
+
+
+async def test_handler_error_alerts_owner_once(bot_env, session, accounts, monkeypatch):
+    from nigget_finance.bot import alerts
+    from nigget_finance.bot.handlers import objects as objects_handlers
+
+    async def boom(*a, **kw):
+        raise RuntimeError("тестовый сбой")
+
+    monkeypatch.setattr(objects_handlers.objects, "figures", boom)
+    op = Harness(2)  # оператор нажал кнопку — сломалось
+    alerts.init(op.bot)
+    await op.send("🏗 Объекты")
+    assert any("Что-то пошло не так" in t for t in op.texts())
+    sent = _alerts(op)
+    assert len(sent) == 1
+    assert "RuntimeError: тестовый сбой" in sent[0] and "Объекты" in sent[0] and "Где:" in sent[0]
+    # повтор той же ошибки — без второго сообщения
+    await op.send("🏗 Объекты")
+    assert len(_alerts(op)) == 1
+
+
+async def test_job_error_and_crash_restart(bot_env, session, accounts):
+    from nigget_finance.bot import alerts, scheduler
+
+    h = Harness(1)
+    alerts.init(h.bot)
+
+    class Ev:
+        job_id = "rate"
+        exception = ValueError("cbu.uz не ответил")
+
+    scheduler.on_job_error(Ev())  # type: ignore[arg-type]
+    for t in list(alerts._tasks):
+        await t
+    assert any("обновление курса ЦБ" in t and "cbu.uz" in t for t in _alerts(h))
+
+    # штатный запуск и остановка — без оповещения
+    await alerts.mark_started()
+    await alerts.mark_stopped()
+    await alerts.mark_started()
+    assert not any("аварийной" in t for t in _alerts(h))
+    # процесс убили без mark_stopped — следующий старт сообщает
+    await alerts.mark_started()
+    assert any("аварийной остановки" in t for t in _alerts(h))

@@ -218,6 +218,20 @@ class PartnerAccrual(TimestampMixin, Base):
     )
 
 
+class Client(TimestampMixin, Base):
+    """Клиент: телефон и все его объекты (заказы)."""
+
+    __tablename__ = "clients"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(200))
+    phone: Mapped[str] = mapped_column(String(50), default="")
+    note: Mapped[str] = mapped_column(Text, default="")
+    author_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+
+    __table_args__ = (Index("ux_clients_name", text("lower(name)"), unique=True),)
+
+
 class WorkObject(TimestampMixin, Base):
     """Объект / заказ: доходы и расходы по нему, договор с клиентом и его долг."""
 
@@ -225,7 +239,8 @@ class WorkObject(TimestampMixin, Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(300))
-    client_name: Mapped[str] = mapped_column(String(200), default="")
+    client_id: Mapped[int | None] = mapped_column(ForeignKey("clients.id"), index=True)
+    client_name: Mapped[str] = mapped_column(String(200), default="")   # копия имени клиента — для отчётов
     client_phone: Mapped[str] = mapped_column(String(50), default="")
     contract_usd: Mapped[Decimal | None] = mapped_column(MONEY)
     contract_uzs: Mapped[Decimal | None] = mapped_column(MONEY)

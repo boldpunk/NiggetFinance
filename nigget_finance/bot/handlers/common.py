@@ -98,6 +98,14 @@ async def on_text(message: Message, state: FSMContext, session: AsyncSession, us
     if not can_write(user):
         await message.answer("У вас доступ только для просмотра отчётов и остатков.")
         return
+    rt = message.reply_to_message
+    if rt is not None and rt.from_user is not None and rt.from_user.is_bot:
+        from ...services.corrections import tx_id_from
+        from .ops import correct_by_reply
+
+        tx_id = tx_id_from(rt.text or rt.caption)
+        if tx_id is not None:
+            return await correct_by_reply(message, state, session, user, tx_id)
     await start_from_text(message, state, session, user, message.text or "",
                           attachments=await take_pending_files(state))
 
@@ -113,11 +121,16 @@ def _file_of(message: Message) -> dict | None:
 
 
 @fallback.message(F.photo | F.document)
-async def on_photo(message: Message, state: FSMContext, session: AsyncSession, user: User) -> None:
-    """Фото чека: с подписью — операция по подписи с прикреплённым фото; без подписи — ждём текст операции."""
+async def on_photo(message: Message, state: FSMContext, session: AsyncSession, user: User, bot: Bot) -> None:
+    """Фото чека: с подписью — операция по подписи с прикреплённым фото; без подписи — ждём текст операции.
+    Файл .xlsx / .csv — банковская выписка для сверки."""
+    from .statements import handle_statement_file, is_statement_file
+
+    if is_statement_file(message):
+        return await handle_statement_file(message, state, session, user, bot)
     f = _file_of(message)
     if f is None:
-        return await message.answer("Принимаю фото и PDF чеков. Другие файлы бот не обрабатывает.")
+        return await message.answer("Принимаю фото и PDF чеков, а также выписки банка (.xlsx, .csv).")
     if not can_write(user):
         return await message.answer("У вас доступ только для просмотра отчётов и остатков.")
     data = await state.get_data()

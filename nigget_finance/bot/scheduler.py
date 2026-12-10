@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 
 from aiogram import Bot
 from aiogram.types import FSInputFile
+from apscheduler.events import EVENT_JOB_ERROR, JobExecutionEvent
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
@@ -195,10 +196,27 @@ async def reschedule() -> None:
     log.info("Расписание: открытие %s, закрытие %s, бэкап %s, повтор %s мин", open_t, close_t, backup_t, repeat)
 
 
+JOB_TITLES = {
+    "open": "напоминание об открытии кассы", "open_repeat": "повторное напоминание об открытии кассы",
+    "close": "напоминание о закрытии дня", "rate": "обновление курса ЦБ", "rate_start": "обновление курса ЦБ",
+    "recurring": "напоминание о регулярных платежах", "weekly": "недельный отчёт",
+    "client_debts": "напоминание о долгах клиентов", "backup": "резервное копирование",
+}
+
+
+def on_job_error(event: JobExecutionEvent) -> None:
+    from . import alerts
+
+    log.error("Задача %s упала", event.job_id, exc_info=event.exception)
+    alerts.report_soon(f"Не выполнилась задача по расписанию: {JOB_TITLES.get(event.job_id, event.job_id)}.",
+                       event.exception)
+
+
 async def start(bot: Bot) -> AsyncIOScheduler:
     global _scheduler, _bot
     _bot = bot
     _scheduler = AsyncIOScheduler(timezone=get_settings().zone)
+    _scheduler.add_listener(on_job_error, EVENT_JOB_ERROR)
     _scheduler.start()
     await reschedule()
     return _scheduler

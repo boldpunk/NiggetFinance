@@ -45,7 +45,7 @@ async def list_objects(event, session: AsyncSession, user: User, status: str = "
     lines += [_line(f) for f in rows] or ["Объектов пока нет. Они появляются сами, когда в операции указан объект "
                                           "после тире: <code>300$ Aluframe — Селхоз</code>."]
     buttons = [(f.obj.name[:40], f"obj:{f.obj.id}") for f in rows[:60]]
-    extra = [[("💰 Долги клиентов", "objdebts:0"), ("📊 За период", "an:obj")]]
+    extra = [[("👥 Клиенты", "cl:list"), ("💰 Долги клиентов", "objdebts:0")], [("📊 За период", "an:obj")]]
     if can_write(user):
         extra.insert(0, [("➕ Новый объект", "objnew:0")])
     extra.append([("Активные", "objlist:active") if status != "active" else ("Закрытые", "objlist:closed")])
@@ -70,7 +70,7 @@ async def object_card(event, session: AsyncSession, user: User, oid: int, edit: 
     o = f.obj
     lines = [f"<b>Объект · {h(o.name)}</b>" + (" · <i>закрыт</i>" if o.status == "closed" else "")]
     if o.client_name or o.client_phone:
-        lines.append(f"Клиент: {h(o.client_name)}" + (f" · <code>{h(o.client_phone)}</code>" if o.client_phone else ""))
+        lines.append(f"Клиент: {h(o.client_name)}" + (f" · {h(o.client_phone)}" if o.client_phone else ""))
     contract = {c: v for c in ("USD", "UZS") if (v := o.contract(c))}
     if contract:
         lines.append(f"Договор: {_totals(contract)}" + (f" · оплатить до {fmt_date(o.due_date)}" if o.due_date else ""))
@@ -91,7 +91,7 @@ async def object_card(event, session: AsyncSession, user: User, oid: int, edit: 
             else:
                 lines.append("✅ Договор оплачен полностью")
     lines += ["", f"<i>Операций: {f.ops}</i>"]
-    rows = [[("📜 Операции", f"objops:{oid}")]]
+    rows = [[("📜 Операции", f"objops:{oid}")] + ([("👤 Карточка клиента", f"cl:{o.client_id}")] if o.client_id else [])]
     if can_write(user):
         rows.insert(0, [("➕ Оплата от клиента", f"objpay:{oid}")])
         rows.append([("👤 Клиент", f"objed:{oid}:client"), ("📄 Договор", f"objed:{oid}:contract"),
@@ -160,12 +160,20 @@ PROMPTS = {
 
 
 @router.callback_query(F.data.startswith("objed:"))
-async def cb_edit(cb: CallbackQuery, state: FSMContext, user: User) -> None:
+async def cb_edit(cb: CallbackQuery, state: FSMContext, session: AsyncSession, user: User) -> None:
     _, oid, field = cb.data.split(":")  # type: ignore[union-attr]
     if not can_write(user) or (field == "name" and not is_admin(user)):
         return await deny(cb)
     await expect(state, "object_edit", oid=int(oid), field=field)
-    await reply(cb, PROMPTS[field], edit=False)
+    markup = None
+    if field == "client":
+        from ...services import clients as clients_srv
+
+        rows = await clients_srv.figures(session)
+        markup = grid([(c.client.name[:40], f"objcl:{oid}:{c.client.id}") for c in rows[:30]], 2) if rows else None
+        return await reply(cb, "Выберите клиента или напишите нового: <code>Ахмад ака, +998 90 123 45 67</code>",
+                           markup, edit=False)
+    await reply(cb, PROMPTS[field], markup, edit=False)
 
 
 @on_input("object_edit")
@@ -178,8 +186,17 @@ async def input_edit(message: Message, state: FSMContext, session: AsyncSession,
     clear = text == "-"
     field = aw["field"]
     if field == "client":
-        name, _, phone = ("", "", "") if clear else text.partition(",")
-        await objects.update(session, o, user, client_name=name.strip()[:200], client_phone=phone.strip()[:50])
+        from ...services import clients as clients_srv
+
+        if clear:
+            await clients_srv.link(session, o, None, user)
+        else:
+            name, _, phone = text.partition(",")
+            try:
+                c = await clients_srv.get_or_create(session, name, phone, user)
+            except ValueError as e:
+                return await message.answer(f"⚠️ {e}")
+            await clients_srv.link(session, o, c, user)
     elif field == "contract":
         if clear:
             await objects.update(session, o, user, contract_usd=None, contract_uzs=None)
@@ -251,3 +268,131 @@ async def objects_report_text(session: AsyncSession, p: Period) -> str:
         lines.append("<i>За период нет операций с объектами</i>")
     return "\n".join(lines)
 
+
+
+@router.callback_query(F.data.startswith("objcl:"))
+async def cb_pick_client(cb: CallbackQuery, state: FSMContext, session: AsyncSession, user: User) -> None:
+    if not can_write(user):
+        return await deny(cb)
+    from ...db.models import Client
+    from ...services import clients as clients_srv
+
+    _, oid, cid = cb.data.split(":")  # type: ignore[union-attr]
+    o = await session.get(WorkObject, int(oid))
+    c = await session.get(Client, int(cid))
+    if o is None or c is None:
+        return await cb.answer("Не найдено.", show_alert=True)
+    await clients_srv.link(session, o, c, user)
+    await stop_expect(state)
+    await session.commit()
+    await object_card(cb, session, user, o.id)
+
+
+# ----------------------------------------------------------------- клиенты
+
+
+@router.callback_query(F.data == "cl:list")
+async def cb_clients(cb: CallbackQuery, session: AsyncSession, user: User) -> None:
+    from ...services import clients as clients_srv
+
+    rows = await clients_srv.figures(session)
+    lines = ["<b>Клиенты</b>", ""]
+    for c in rows:
+        debt = {cur: v for cur in ("USD", "UZS") if (v := c.total("debt", cur))}
+        line = f"<b>{h(c.client.name)}</b>" + (f" · {h(c.client.phone)}" if c.client.phone else "")
+        line += f" — объектов {len(c.objects)}" + (f", должен {_totals(debt)}" if debt else "")
+        lines.append(line)
+    if not rows:
+        lines.append("<i>Клиентов пока нет. Укажите клиента в карточке объекта: «👤 Клиент».</i>")
+    extra = [[("➕ Новый клиент", "cl:new")]] if can_write(user) else []
+    await reply(cb, "\n".join(lines), grid([(c.client.name[:40], f"cl:{c.client.id}") for c in rows[:60]], 2,
+                                         extra + [[("⬅️ Объекты", "objlist:active")]]))
+
+
+async def client_card(event, session: AsyncSession, user: User, cid: int, edit: bool = True) -> None:
+    from ...services import clients as clients_srv
+
+    rows = await clients_srv.figures(session, cid)
+    if not rows:
+        return await reply(event, "Клиент не найден.")
+    c = rows[0]
+    lines = [f"<b>Клиент · {h(c.client.name)}</b>"]
+    if c.client.phone:
+        lines.append(f"Телефон: {h(c.client.phone)}")
+    for cur in c.currencies:
+        block = [("Договоры", fmt_money(c.total("contract", cur), cur)),
+                 ("Получено", analytics.signed(c.total("received", cur), cur, "+"))]
+        lines += ["", f"<b>{cur}</b>", analytics.ledger_block(block, ("Должен", fmt_money(c.total("debt", cur), cur)))]
+    lines += ["", "<b>Объекты</b>"]
+    for f in c.objects:
+        debt = {cur: d for cur in ("USD", "UZS") if (d := f.client_debt(cur)) and d > 0}
+        lines.append(f"{h(f.obj.name)}" + (f" — должен {_totals(debt)}" if debt else "")
+                     + (" · <i>закрыт</i>" if f.obj.status == "closed" else ""))
+    if not c.objects:
+        lines.append("<i>Объектов нет</i>")
+    rows_kb = [[(f.obj.name[:40], f"obj:{f.obj.id}")] for f in c.objects[:20]]
+    if can_write(user):
+        rows_kb.append([("✏️ Имя", f"cled:{cid}:name"), ("📞 Телефон", f"cled:{cid}:phone")])
+    rows_kb.append([("⬅️ Клиенты", "cl:list")])
+    await reply(event, "\n".join(lines), kb(rows_kb), edit=edit)
+
+
+@router.callback_query(F.data.regexp(r"^cl:\d+$"))
+async def cb_client(cb: CallbackQuery, session: AsyncSession, user: User) -> None:
+    await client_card(cb, session, user, int(cb.data.split(":")[1]))  # type: ignore[union-attr]
+
+
+@router.callback_query(F.data == "cl:new")
+async def cb_client_new(cb: CallbackQuery, state: FSMContext, user: User) -> None:
+    if not can_write(user):
+        return await deny(cb)
+    await expect(state, "client_new")
+    await reply(cb, "Новый клиент: имя и телефон через запятую, например <code>Ахмад ака, +998 90 123 45 67</code>",
+                edit=False)
+
+
+@on_input("client_new")
+async def input_client_new(message: Message, state: FSMContext, session: AsyncSession, user: User, aw: dict) -> None:
+    from ...services import clients as clients_srv
+
+    name, _, phone = (message.text or "").partition(",")
+    try:
+        c = await clients_srv.get_or_create(session, name, phone, user)
+    except ValueError as e:
+        return await message.answer(f"⚠️ {e}")
+    await stop_expect(state)
+    await session.commit()
+    await client_card(message, session, user, c.id, edit=False)
+
+
+@router.callback_query(F.data.startswith("cled:"))
+async def cb_client_edit(cb: CallbackQuery, state: FSMContext, user: User) -> None:
+    if not can_write(user):
+        return await deny(cb)
+    _, cid, field = cb.data.split(":")  # type: ignore[union-attr]
+    await expect(state, "client_edit", cid=int(cid), field=field)
+    await reply(cb, "Новое имя клиента:" if field == "name" else "Телефон клиента (или «-» — удалить):", edit=False)
+
+
+@on_input("client_edit")
+async def input_client_edit(message: Message, state: FSMContext, session: AsyncSession, user: User, aw: dict) -> None:
+    from sqlalchemy import func as sa_func
+
+    from ...db.models import Client
+    from ...services import clients as clients_srv
+
+    c = await session.get(Client, aw["cid"])
+    text = " ".join((message.text or "").split())
+    if c is None:
+        await stop_expect(state)
+        return await message.answer("Клиент не найден.")
+    if aw["field"] == "name":
+        clash = await session.scalar(select(Client.id).where(sa_func.lower(Client.name) == text.lower(), Client.id != c.id))
+        if not text or clash:
+            return await message.answer("Такое имя уже есть или пустое.")
+        await clients_srv.update_client(session, c, user, name=text[:200])
+    else:
+        await clients_srv.update_client(session, c, user, phone="" if text == "-" else text[:50])
+    await stop_expect(state)
+    await session.commit()
+    await client_card(message, session, user, c.id, edit=False)

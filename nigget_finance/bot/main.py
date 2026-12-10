@@ -15,9 +15,10 @@ from aiogram.types import BotCommand, ErrorEvent
 from ..config import get_settings
 from ..db.seed import seed
 from ..db.session import init_engine, session_scope
-from . import scheduler
-from .handlers import advances, cash, common, directories, objects, ops, recurring, reports, settings
+from . import alerts, scheduler
+from .handlers import advances, cash, common, directories, objects, ops, recurring, reports, settings, statements
 from .middlewares import AuthSessionMiddleware
+from .render import h
 from .storage import PostgresStorage
 
 COMMANDS = [
@@ -68,6 +69,12 @@ async def on_error(event: ErrorEvent) -> bool:
             await upd.message.answer(text)
     except Exception:  # noqa: BLE001
         pass
+    who = upd.event.from_user if upd.message or upd.callback_query else None  # type: ignore[union-attr]
+    what = (upd.callback_query.data if upd.callback_query else
+            (upd.message.text or upd.message.caption or upd.message.content_type) if upd.message else "")
+    context = (f"Кто: {h(who.full_name)}\n" if who else "") + (f"Действие: <code>{h(str(what)[:200])}</code>" if what else "")
+    await alerts.report("Ошибка при обработке сообщения — человек увидел «Что-то пошло не так».",
+                        event.exception, context)
     return True
 
 
@@ -78,7 +85,7 @@ def build_dispatcher() -> Dispatcher:
     dp.message.outer_middleware(mw)
     dp.callback_query.outer_middleware(mw)
     dp.include_routers(common.router, ops.router, cash.router, reports.router, directories.router, objects.router,
-                       advances.router, recurring.router, settings.router,
+                       advances.router, recurring.router, statements.router, settings.router,
                        common.fallback)
     return dp
 
@@ -94,12 +101,17 @@ async def main() -> None:
     bot = Bot(cfg.bot_token, session=make_session(), default=DefaultBotProperties(parse_mode=ParseMode.HTML))
     await bot.set_my_commands(COMMANDS)
     dp = build_dispatcher()
+    alerts.init(bot)
+    await alerts.mark_started()
     await scheduler.start(bot)
     if os.environ.get("VERIFY_BACKUP_ON_START") == "1":
         # разовая проверка резервного копирования на сервере (результат — в логе)
         asyncio.get_running_loop().create_task(scheduler.backup_and_verify())
     logging.info("Nigget Finance запущен")
-    await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
+    try:
+        await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
+    finally:
+        await alerts.mark_stopped()
 
 
 if __name__ == "__main__":
