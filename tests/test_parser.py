@@ -167,3 +167,33 @@ async def test_apply_correction(directory):
     assert apply_correction(d, "1 200 000 сум", directory) and d.amounts[0].currency == "UZS"
     assert tx_id_from("✅ Сохранено. Операция #14.") == 14
     assert tx_id_from("#3 · Blum\n#4 · Охун") is None  # несколько операций — не угадываем
+
+
+async def test_known_object_without_dash(directory):
+    """«Расход 2 000 000 сум BYD.» — BYD есть среди объектов: это объект, а не неизвестный человек."""
+    directory.objects = ["BYD", "Селхоз"]
+    d = parse_message("Расход 2 000 000 сум BYD.", directory)
+    assert d.object == "BYD" and d.unknown_name is None
+    qn = next_question(d, directory)
+    assert qn.key == "group" and "BYD" in qn.text
+
+
+async def test_unknown_word_can_be_object(directory):
+    """Нового объекта ещё нет в базе — в вопросе «Кто такой» есть кнопка «Объект»."""
+    d = parse_message("Расход 2 000 000 сум Нексия", directory)
+    qn = next_question(d, directory)
+    assert qn.key == "who" and ("object", "🏗 Объект") in qn.options
+    apply_answer(d, "who", "object", directory)
+    assert d.object == "Нексия" and d.unknown_name is None and d.type == "expense"
+    assert next_question(d, directory).key == "group"
+    # если объект уже указан через тире — кнопки «Объект» нет
+    d = parse_message("500$ Нексия — Селхоз", directory)
+    assert "object" not in dict(next_question(d, directory).options)
+
+
+async def test_known_object_on_income(directory):
+    """Приход с названием известного объекта: объект подставляется, тип поступления спрашиваем."""
+    directory.objects = ["Нексия"]
+    d = parse_message("приход 1000$ нексия", directory)
+    assert d.object == "Нексия" and d.type == "income"
+    assert next_question(d, directory).key == "category"

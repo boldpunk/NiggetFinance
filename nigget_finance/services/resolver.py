@@ -19,6 +19,16 @@ class Question:
     columns: int = 2
 
 
+def _who_text(d: TxDraft) -> str:
+    return (f"Кто или что такое «<b>{d.unknown_name}</b>»? В справочниках его нет."
+            if not d.object else f"Кто такой «<b>{d.unknown_name}</b>»? Его нет в справочниках.")
+
+
+def _object_option(d: TxDraft, label: str = "🏗 Объект") -> list[tuple[str, str]]:
+    """«BYD» может оказаться не человеком, а объектом — если объект в операции ещё не указан."""
+    return [] if d.object else [("object", label)]
+
+
 def next_question(d: TxDraft, directory: Directory) -> Question | None:
     """Возвращает первый нерешённый вопрос или None, если черновик готов к подтверждению."""
     if not d.amounts:
@@ -47,8 +57,8 @@ def next_question(d: TxDraft, directory: Directory) -> Question | None:
 
     if d.unknown_name and d.type is None:
         opts = [("employee", "👷 Сотрудник (зарплата)"), ("assembler", "🔧 Сборщик"), ("partner", "🤝 Партнёр"),
-                ("other", "📦 Прочий расход"), ("income", "➕ Это приход")]
-        return Question("who", f"Кто такой «<b>{d.unknown_name}</b>»? Его нет в справочниках.", opts)
+                *_object_option(d), ("other", "📦 Прочий расход"), ("income", "➕ Это приход")]
+        return Question("who", _who_text(d), opts)
 
     if d.type is None:
         return Question("type", "Это расход или приход?", [("expense", "➖ Расход"), ("income", "➕ Приход")])
@@ -59,16 +69,17 @@ def next_question(d: TxDraft, directory: Directory) -> Question | None:
 
     if d.unknown_name and d.counterparty_id is None and d.counterparty_name is None:
         if d.type == "income":
-            opts = [("other_income", "Прочее поступление"), ("partner", "Партнёр"), ("employee", "Сотрудник")]
+            opts = [("other_income", "Прочее поступление"), ("partner", "🤝 Партнёр"), ("employee", "👷 Сотрудник"),
+                    *_object_option(d, "🏗 Объект (оплата клиента)")]
         else:
             opts = [("employee", "👷 Сотрудник (зарплата)"), ("assembler", "🔧 Сборщик"), ("partner", "🤝 Партнёр"),
-                    ("other", "📦 Прочий расход")]
-        return Question("who", f"Кто такой «<b>{d.unknown_name}</b>»? Его нет в справочниках.", opts)
+                    *_object_option(d), ("other", "📦 Прочий расход")]
+        return Question("who", _who_text(d), opts)
 
     if d.type == "expense" and d.group is None:
         return Question(
             "group",
-            "Выберите категорию расхода:",
+            f"Расход по объекту «<b>{d.object}</b>». На что?" if d.object else "Выберите категорию расхода:",
             [("salary", "👷 Зарплата"), ("partner", "🤝 Партнёры"), ("assembler", "🔧 Сборщики"), ("other", "📦 Прочие")],
         )
 
@@ -189,6 +200,13 @@ def apply_answer(d: TxDraft, key: str, value: str, directory: Directory) -> None
     elif key == "who":
         name = d.unknown_name
         d.unknown_name = None
+        if value == "object":
+            d.object = name or ""
+            d.typed_name = None
+            if d.type == "income" and d.category_id is None:
+                d.category_id = next((c.id for c in directory.categories_of("income")
+                                      if c.name.lower() == "оплата клиента"), None)
+            return
         if value == "income":
             d.type = "income"
             d.group = None

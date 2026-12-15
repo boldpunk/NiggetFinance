@@ -178,7 +178,7 @@ async def test_full_day(bot_env, session, accounts):
     await admin.send("2400000 Бунёд ака")
     assert "В какой валюте" in admin.last_text()
     await admin.click("UZS")
-    assert "Кто такой" in admin.last_text()
+    assert "Кто или что такое" in admin.last_text()
     await admin.click("🔧 Сборщик")
     await admin.click("✏️ Изменить")
     await admin.click("🏗 Объект")
@@ -326,7 +326,7 @@ async def test_multiline_message_with_uzbek(bot_env, session, accounts):
     await admin.press(admin.find(f"q:{mid}_0:category", "Пополнение"))
     await admin.press(admin.find(f"q:{mid}_1:category", "Прочие"))
     # 3: расход 800$, «Убайга» → «Убай»
-    assert any("Кто такой «<b>Убай</b>»" in t for t in texts)
+    assert any("Кто или что такое «<b>Убай</b>»" in t for t in texts)
     await admin.press(admin.find(f"q:{mid}_2:who", "👷"))
     # 4: валюта не указана — спрашиваем, а не угадываем
     assert any("В какой валюте сумма <b>7 445 000</b>" in t for t in texts)
@@ -487,6 +487,51 @@ async def test_clients_directory(bot_env, session, accounts):
     assert "Ахмад ака" in viewer.last_text()
     await viewer.press(f"cled:{cid}:name")
     assert not any("Новое имя" in t for t in viewer.texts())
+
+
+async def test_unknown_word_is_object(bot_env, session, accounts):
+    """Голосом: «Расход 2 000 000 сум BYD» — BYD можно отметить объектом прямо в вопросе,
+    а в следующий раз бот узнаёт его сам."""
+    admin = Harness(1)
+    await admin.send("Расход 2 000 000 сум BYD")
+    assert "Кто или что такое «<b>BYD</b>»" in admin.last_text()
+    await admin.click("🏗 Объект")
+    assert "Расход по объекту «<b>BYD</b>». На что?" in admin.last_text()
+    await admin.click("📦 Прочие")
+    await admin.click(admin.last_markup().inline_keyboard[0][0].text)
+    assert "Объект: BYD" in admin.last_text()
+    await admin.click("⚠️ Подтвердить")
+    assert "Сохранено" in admin.last_text()
+    await admin.send("Расход 500 000 сум byd")
+    assert "Расход по объекту «<b>BYD</b>»" in admin.last_text()
+
+
+async def test_reports_prev_periods(bot_env, session, accounts):
+    admin = Harness(1)
+    for code in ("prev_week", "prev_month"):
+        await admin.press(f"rep:{code}")
+        assert "Прош" in admin.last_text(), admin.last_text()
+
+
+async def test_retry_on_network_error():
+    from aiogram.exceptions import TelegramNetworkError
+    from aiogram.methods import GetUpdates, SendMessage
+
+    from nigget_finance.bot.main import RetryOnNetworkError
+
+    calls = []
+
+    async def flaky(bot, method):
+        calls.append(method)
+        if len(calls) < 2:
+            raise TelegramNetworkError(method, "Connection reset by peer")
+        return "ok"
+
+    mw = RetryOnNetworkError(delay=0)
+    assert await mw(flaky, None, SendMessage(chat_id=1, text="x")) == "ok" and len(calls) == 2
+    calls.clear()
+    with pytest.raises(TelegramNetworkError):  # GetUpdates повторяет сам dispatcher
+        await mw(flaky, None, GetUpdates())
 
 
 async def test_owner_notifications(bot_env, session, accounts):

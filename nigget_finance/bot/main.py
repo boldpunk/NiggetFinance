@@ -10,6 +10,9 @@ from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.enums import ParseMode
+from aiogram.client.session.middlewares.base import BaseRequestMiddleware
+from aiogram.exceptions import TelegramNetworkError, TelegramRetryAfter, TelegramServerError
+from aiogram.methods import GetUpdates
 from aiogram.types import BotCommand, ErrorEvent
 
 from ..config import get_settings
@@ -51,10 +54,34 @@ class EnvProxySession(AiohttpSession):
         return self._session
 
 
+class RetryOnNetworkError(BaseRequestMiddleware):
+    """Обрыв соединения с Telegram («Connection reset by peer») — повторяем запрос, а не теряем ответ.
+    Получение обновлений (GetUpdates) dispatcher повторяет сам."""
+
+    def __init__(self, attempts: int = 3, delay: float = 0.5) -> None:
+        self.attempts, self.delay = attempts, delay
+
+    async def __call__(self, make_request, bot, method):  # type: ignore[override]
+        if isinstance(method, GetUpdates):
+            return await make_request(bot, method)
+        for attempt in range(1, self.attempts + 1):
+            try:
+                return await make_request(bot, method)
+            except TelegramNetworkError as e:
+                if attempt == self.attempts:
+                    raise
+                logging.getLogger(__name__).warning("Сбой связи с Telegram (%s), повтор %s: %s",
+                                                    type(method).__name__, attempt, e)
+                await asyncio.sleep(self.delay * attempt)
+
+
 def make_session() -> AiohttpSession:
-    if os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy"):
-        return EnvProxySession()
-    return AiohttpSession()
+    session = EnvProxySession() if os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy") else AiohttpSession()
+    session.middleware(RetryOnNetworkError())
+    return session
+
+
+TRANSIENT = (TelegramNetworkError, TelegramRetryAfter, TelegramServerError)
 
 
 async def on_error(event: ErrorEvent) -> bool:
@@ -73,6 +100,8 @@ async def on_error(event: ErrorEvent) -> bool:
     what = (upd.callback_query.data if upd.callback_query else
             (upd.message.text or upd.message.caption or upd.message.content_type) if upd.message else "")
     context = (f"Кто: {h(who.full_name)}\n" if who else "") + (f"Действие: <code>{h(str(what)[:200])}</code>" if what else "")
+    if isinstance(event.exception, TRANSIENT):
+        return True  # временный сбой связи с Telegram — не ошибка бота, владельца не тревожим
     await alerts.report("Ошибка при обработке сообщения — человек увидел «Что-то пошло не так».",
                         event.exception, context)
     return True

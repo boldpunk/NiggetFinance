@@ -49,6 +49,8 @@ class Directory:
     accounts: list[AccountEntry] = field(default_factory=list)
     # подотчётные счета: только для отображения, в выбор счёта не попадают
     hidden_accounts: list[AccountEntry] = field(default_factory=list)
+    # названия действующих объектов: «2 млн сум BYD» без тире тоже узнаётся как объект
+    objects: list[str] = field(default_factory=list)
 
     def people(self, kind: str) -> list[DirEntry]:
         return {"employee": self.employees, "assembler": self.assemblers, "partner": self.partners}[kind]
@@ -161,6 +163,20 @@ class Token:
     norm: str
     segment: str  # main / object / paren
     used: bool = False
+
+
+def _known_object(tokens: list[Token], objects: list[str]) -> tuple[str, int, int] | None:
+    """Ищет в словах название действующего объекта целиком: (название, начало, длина)."""
+    norms = [t.norm for t in tokens]
+    for name in sorted(objects, key=lambda o: -len(o)):
+        words = [norm(m.group(0)) for m in WORD.finditer(name)]
+        n = len(words)
+        if not n:
+            continue
+        for i in range(len(norms) - n + 1):
+            if norms[i:i + n] == words:
+                return name, i, n
+    return None
 
 
 def _tokens(text: str, segment: str) -> list[Token]:
@@ -472,6 +488,12 @@ def parse_message(
     # «объект Селхоз» → «Селхоз» (а «заказ 125» оставляем как есть)
     while obj_words and norm(obj_words[0]) in OBJECT_DROP:
         obj_words = obj_words[1:]
+    # известный объект без тире: «Расход 2 000 000 сум BYD»
+    known = None if obj_words else _known_object(main_left, directory.objects)
+    if known:
+        name, i, n = known
+        obj_words = [name]
+        main_left = main_left[:i] + main_left[i + n:]
 
     note_words: list[str] = []
     name_words: list[str] = []
@@ -504,7 +526,7 @@ def parse_message(
         note_parts.insert(0, " ".join(name_words))
 
     draft.note = " ".join(p for p in note_parts if p).strip()
-    if draft.group in ("salary",) and draft.object and not draft.note:
+    if draft.group in ("salary",) and draft.object and not draft.note and not known:
         draft.note, draft.object = draft.object, ""
     return draft
 
