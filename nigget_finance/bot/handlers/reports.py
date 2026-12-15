@@ -49,9 +49,9 @@ async def resolve_period(cb: CallbackQuery, state: FSMContext, code: str, target
         await expect(state, "custom_period", target=target)
         await reply(cb, "Введите период: <code>01.03.2026 - 31.03.2026</code>")
         return None
-    if "_" in code:
-        return Period.decode(code)
-    return period_for(code)
+    if code in analytics.PERIOD_LABEL:  # «prev_week» тоже содержит «_» — сначала именованные периоды
+        return period_for(code)
+    return Period.decode(code)
 
 
 def export_kb(p: Period):
