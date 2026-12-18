@@ -534,6 +534,37 @@ async def test_retry_on_network_error():
         await mw(flaky, None, GetUpdates())
 
 
+async def test_question_in_plain_words(bot_env, session, accounts, monkeypatch):
+    """«Сколько потратили на BYD?» — модель разбирает вопрос (здесь подменена), сумму считает бот."""
+    from nigget_finance.services import llm
+
+    seen = {}
+
+    async def fake_llm(system, user, schema, name="answer", timeout=60):
+        seen["system"], seen["user"] = system, user
+        return {"intent": "expense", "start": "2000-01-01", "end": "2100-01-01", "period_label": "всё время",
+                "person": None, "object": "BYD", "client": None, "group": None, "category": None, "search": None,
+                "understood": "Расходы по объекту BYD"}
+
+    monkeypatch.setattr(llm, "chat_json", fake_llm)
+    admin = Harness(1)
+    await admin.send("700$ Aluframe — BYD")
+    await admin.click("⚠️ Подтвердить")
+    viewer = Harness(3)  # наблюдатель тоже может спрашивать
+    await viewer.send("Сколько потратили на BYD?")
+    assert "Расходы по объекту BYD" in viewer.last_text() and "−700 $" in viewer.last_text()
+    assert "BYD" in seen["system"] and seen["user"] == "Сколько потратили на BYD?"
+    # голосом
+    from nigget_finance.services import stt
+
+    async def fake_stt(audio, filename="voice.ogg", prompt=""):
+        return "BYD га канча харажат кетди?"
+
+    monkeypatch.setattr(stt, "transcribe", fake_stt)
+    await admin.send_voice()
+    assert "−700 $" in admin.last_text()
+
+
 async def test_owner_notifications(bot_env, session, accounts):
     """Брат (второй администратор) записывает крупный расход и отменяет операцию — владелец получает уведомления."""
     from nigget_finance.db.models import Role, User as DbUser

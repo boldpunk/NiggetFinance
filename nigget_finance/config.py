@@ -20,6 +20,7 @@ class Settings(BaseSettings):
     # Распознавание голосовых (OpenAI). Ключ можно не задавать, если его подставляет прокси окружения.
     openai_api_key: str = ""
     stt_model: str = "gpt-4o-transcribe"
+    llm_model: str = "gpt-4.1-mini"  # разбор вопросов и фото чеков
 
     @field_validator("database_url", mode="after")
     @classmethod

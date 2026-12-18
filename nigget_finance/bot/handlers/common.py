@@ -41,6 +41,7 @@ HELP = (
     "/backdate — запись задним числом\n"
     "/op_123 — открыть операцию №123\n"
     "/find текст — поиск операций\n"
+    "Вопрос обычным языком: «Сколько потратили на BYD в этом месяце?» — текстом или голосом\n"
     "/cancel — прервать текущий ввод\n"
     "/id — ваш Telegram ID"
 )
@@ -95,6 +96,11 @@ async def take_pending_files(state: FSMContext) -> list[dict] | None:
 
 @fallback.message(F.text, ~F.text.startswith("/"))
 async def on_text(message: Message, state: FSMContext, session: AsyncSession, user: User) -> None:
+    from ...services.ask import is_question
+    from .ask import answer_question
+
+    if is_question(message.text or "") and message.reply_to_message is None:
+        return await answer_question(message, session, message.text or "")
     if not can_write(user):
         await message.answer("У вас доступ только для просмотра отчётов и остатков.")
         return
@@ -175,10 +181,8 @@ async def on_photo(message: Message, state: FSMContext, session: AsyncSession, u
 
 @fallback.message(F.voice | F.audio | F.video_note)
 async def on_voice(message: Message, state: FSMContext, session: AsyncSession, user: User, bot: Bot) -> None:
-    """Голосовое → OpenAI Speech-to-Text → тот же разбор, что и для текста (с подтверждением)."""
-    if not can_write(user):
-        await message.answer("У вас доступ только для просмотра отчётов и остатков.")
-        return
+    """Голосовое → OpenAI Speech-to-Text → тот же разбор, что и для текста (с подтверждением).
+    Вопрос голосом («Сколько потратили на BYD?») — ответ по базе."""
     media = message.voice or message.audio or message.video_note
     if media is not None and getattr(media, "duration", 0) and media.duration > 300:
         await message.answer("Голосовое слишком длинное (больше 5 минут). Разбейте на несколько сообщений.")
@@ -196,6 +200,15 @@ async def on_voice(message: Message, state: FSMContext, session: AsyncSession, u
         await status.edit_text(f"⚠️ Не удалось распознать голосовое: {h(str(e))[:300]}\nОтправьте операцию текстом.")
         return
     await status.edit_text(f"🎙 Распознано: «<i>{h(text)}</i>»")
+    from ...services.ask import is_question
+    from .ask import answer_question
+
+    aw = (await state.get_data()).get("awaiting") or {}
+    if not aw and is_question(text):
+        return await answer_question(message, session, text)
+    if not can_write(user):
+        await message.answer("У вас доступ только для просмотра отчётов и остатков.")
+        return
     from ...services.parser import split_spoken
     as_text = message.model_copy(update={"text": text}).as_(bot)
     aw = (await state.get_data()).get("awaiting") or {}

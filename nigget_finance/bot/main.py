@@ -19,7 +19,7 @@ from ..config import get_settings
 from ..db.seed import seed
 from ..db.session import init_engine, session_scope
 from . import alerts, scheduler
-from .handlers import advances, cash, common, directories, objects, ops, recurring, reports, settings, statements
+from .handlers import advances, ask, cash, common, directories, objects, ops, recurring, reports, settings, statements
 from .middlewares import AuthSessionMiddleware
 from .render import h
 from .storage import PostgresStorage
@@ -28,6 +28,7 @@ COMMANDS = [
     BotCommand(command="start", description="Главное меню"),
     BotCommand(command="backdate", description="Операция задним числом"),
     BotCommand(command="find", description="Поиск операций"),
+    BotCommand(command="ask", description="Вопрос о деньгах обычным языком"),
     BotCommand(command="cancel", description="Прервать ввод"),
     BotCommand(command="help", description="Помощь"),
     BotCommand(command="id", description="Мой Telegram ID"),
@@ -113,7 +114,7 @@ def build_dispatcher() -> Dispatcher:
     mw = AuthSessionMiddleware()
     dp.message.outer_middleware(mw)
     dp.callback_query.outer_middleware(mw)
-    dp.include_routers(common.router, ops.router, cash.router, reports.router, directories.router, objects.router,
+    dp.include_routers(common.router, ask.router, ops.router, cash.router, reports.router, directories.router, objects.router,
                        advances.router, recurring.router, statements.router, settings.router,
                        common.fallback)
     return dp
