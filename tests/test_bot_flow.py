@@ -690,6 +690,40 @@ async def test_receipt_photos(bot_env, session, accounts):
         assert len((await s.scalars(select(TransactionFile).where(TransactionFile.transaction_id == tx_id))).all()) == 2
 
 
+async def test_receipt_is_read_from_photo(bot_env, session, accounts, monkeypatch):
+    """Фото чека без подписи: бот читает сумму и продавца и готовит операцию с этим фото."""
+    from nigget_finance.db.models import TransactionFile
+    from nigget_finance.services import llm
+
+    async def fake_vision(system, user, schema, name="answer", timeout=60):
+        assert name == "receipt" and user[1]["type"] == "image_url"
+        return {"is_receipt": True, "total": "450000.00", "currency": "UZS", "vendor": "Korzinka (ООО)",
+                "what": "саморезы и петли", "date": "2020-01-05"}
+
+    monkeypatch.setattr(llm, "chat_json", fake_vision)
+    admin = Harness(1)
+    admin.session.file_bytes = b"\xff\xd8jpeg"
+    await admin.send_photo(None, uid="r1")
+    texts = admin.texts()
+    assert any("С чека: «<i>450 000 сум саморезы и петли Korzinka ООО</i>»" in t for t in texts)
+    assert any("Дата на чеке: 05.01.2020" in t for t in texts)
+    card = admin.last_text()
+    assert "450 000 сум" in card and "📎 Прикреплено фото: 1" in card
+    await admin.click("📦 Прочий расход")
+    await admin.click(admin.last_markup().inline_keyboard[0][0].text)
+    await admin.click("⚠️ Подтвердить")
+    async with db_session.session_scope() as s:
+        assert [f.file_id for f in (await s.scalars(select(TransactionFile))).all()] == ["big-r1"]
+
+    # не чек — фото ждёт текст операции, как раньше
+    async def not_receipt(*a, **k):
+        return {"is_receipt": False, "total": None, "currency": None, "vendor": None, "what": None, "date": None}
+
+    monkeypatch.setattr(llm, "chat_json", not_receipt)
+    await admin.send_photo(None, uid="r2")
+    assert "Фото получено" in admin.last_text()
+
+
 async def test_voice_with_two_operations(bot_env, session, accounts, monkeypatch):
     from nigget_finance.services import stt
 

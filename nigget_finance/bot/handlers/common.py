@@ -11,6 +11,7 @@ from ... import APP_NAME
 from ...db.models import ROLE_LABEL, Role, User
 from ...services import stt
 from ...services.transactions import load_directory
+from ...timeutil import fmt_date, today
 from ..flow import INPUT_HANDLERS, Input, stop_expect
 from ..render import h
 from ..ui import MENU_BUTTONS, can_write, main_menu
@@ -126,6 +127,33 @@ def _file_of(message: Message) -> dict | None:
     return None
 
 
+async def _from_receipt(message: Message, state: FSMContext, session: AsyncSession, user: User, bot: Bot,
+                        f: dict) -> bool:
+    """Фото чека без подписи: читаем сумму и продавца и готовим операцию с этим фото.
+    False — не чек или прочитать не удалось (тогда фото ждёт текст операции, как раньше)."""
+    from ...services import llm, receipts
+
+    mime = "image/jpeg" if f["kind"] == "photo" else (message.document.mime_type or "")  # type: ignore[union-attr]
+    if not mime.startswith("image/"):
+        return False
+    status = await message.answer("🧾 Читаю чек…")
+    try:
+        buf = await bot.download(f["file_id"])
+        r = await receipts.read(buf.read(), mime)  # type: ignore[union-attr]
+    except llm.LLMError:
+        await status.delete()
+        return False
+    if r is None:
+        await status.edit_text("🧾 На фото не нашёл итоговую сумму.")
+        return False
+    note = ""
+    if r.day and r.day != today():
+        note = f"\nДата на чеке: {fmt_date(r.day)} — если операция не сегодняшняя, запишите её через /backdate."
+    await status.edit_text(f"🧾 С чека: «<i>{h(r.as_text())}</i>»{note}")
+    await start_from_text(message, state, session, user, r.as_text(), attachments=[f])
+    return True
+
+
 @fallback.message(F.photo | F.document)
 async def on_photo(message: Message, state: FSMContext, session: AsyncSession, user: User, bot: Bot) -> None:
     """Фото чека: с подписью — операция по подписи с прикреплённым фото; без подписи — ждём текст операции.
@@ -171,6 +199,8 @@ async def on_photo(message: Message, state: FSMContext, session: AsyncSession, u
             d.attachments.append(f)
             await put_draft(state, did, d)
             return
+    if not message.media_group_id and await _from_receipt(message, state, session, user, bot, f):
+        return
     pending = list(data.get("pending_files") or []) + [f]
     await state.update_data(pending_files=pending[-10:])
     if len(pending) == 1:
