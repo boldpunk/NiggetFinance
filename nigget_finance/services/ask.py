@@ -38,7 +38,7 @@ def is_question(text: str) -> bool:
     return t.endswith("?") or bool(words & QUESTION_WORDS)
 
 
-INTENTS = ["expense", "income", "balance", "partner_debt", "client_debt", "advance", "object", "unknown"]
+INTENTS = ["expense", "income", "balance", "forecast", "partner_debt", "client_debt", "advance", "object", "unknown"]
 GROUPS = ["salary", "partner", "assembler", "other"]
 
 SCHEMA = {
@@ -103,6 +103,7 @@ intent:
 - expense — сколько потратили/выплатили/отдали (зарплаты, партнёрам, сборщикам, прочие расходы);
 - income — сколько получили/пришло денег (в т.ч. оплаты клиентов);
 - balance — сколько денег сейчас в кассе/на счетах, остаток;
+- forecast — хватит ли денег, сколько будет через неделю/месяц, прогноз остатка (end — до какой даты);
 - partner_debt — сколько мы должны партнёрам (поставщикам);
 - client_debt — сколько клиенты должны нам по договорам;
 - advance — у кого сколько денег под отчётом (подотчёт);
@@ -112,7 +113,7 @@ intent:
 start/end — даты ГГГГ-ММ-ДД включительно. Готовые периоды (бери отсюда, не считай сам):
 {_periods(day)}
 Названный месяц («в ноябре») — с 1-го по последнее число (текущий — по сегодня). «За неделю» без уточнения — текущая неделя.
-Если период не назван: для expense/income — текущий месяц; для balance/partner_debt/client_debt/advance/object — null.
+Если период не назван: для expense/income — текущий месяц; для forecast — 4 недели вперёд; для balance/partner_debt/client_debt/advance/object — null.
 period_label — период по-русски коротко: «декабрь 2026», «15.12–18.12», «вчера».
 
 person — сотрудник, сборщик или партнёр (для partner_debt и advance — тоже: «сколько должны Aluframe» → person=Aluframe).
@@ -242,6 +243,11 @@ async def answer(session: AsyncSession, q: Query) -> str:
             lines += ["", "Последние:" if r.count > len(r.last) else "Операции:"]
             lines += [tx_line(tx, with_date=True) for tx in r.last]
         return "\n".join(lines)
+    if q.intent == "forecast":
+        from . import forecast
+
+        days = max(7, min(90, ((q.end - today()).days + 1) if q.end and q.end > today() else 28))
+        return f"{head}\n\n" + forecast.text(await forecast.build(session, today(), days))
     if q.intent == "balance":
         return f"{head}\n\n" + await analytics.balances_text(session, today())
     if q.intent == "partner_debt":

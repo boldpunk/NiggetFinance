@@ -244,7 +244,7 @@ async def _close_confirm(event, state: FSMContext, session: AsyncSession, day: d
 @router.message(F.text == BTN_BALANCE)
 async def menu_balance(message: Message, state: FSMContext, session: AsyncSession, user: User) -> None:
     await stop_expect(state)
-    rows = []
+    rows = [[("📈 Прогноз на 4 недели", "fc:28")]]
     if can_write(user):
         rows.append([("🔁 Перевод между счетами", "trf:start")])
         rows.append([("🏦 Сверить с выпиской банка", "stmt:start:0")])
@@ -257,6 +257,17 @@ async def menu_balance(message: Message, state: FSMContext, session: AsyncSessio
         if can_write(user):
             rows.insert(0, [("🔓 Открыть кассу", "cash:open:0")])
     await message.answer(text, reply_markup=kb(rows))
+
+
+@router.callback_query(F.data.startswith("fc:"))
+async def cb_forecast(cb: CallbackQuery, session: AsyncSession) -> None:
+    from ...services import forecast
+
+    days = int(cb.data.split(":")[1])  # type: ignore[union-attr]
+    days = days if days in (14, 28, 56) else 28
+    fc = await forecast.build(session, today(), days)
+    other = [(f"{d // 7} нед.", f"fc:{d}") for d in (14, 28, 56) if d != days]
+    await reply(cb, forecast.text(fc), kb([other]), edit=False)
 
 
 @router.callback_query(F.data.startswith("cashhist:"))

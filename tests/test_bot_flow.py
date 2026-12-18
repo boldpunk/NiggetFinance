@@ -565,6 +565,15 @@ async def test_question_in_plain_words(bot_env, session, accounts, monkeypatch):
     assert "−700 $" in admin.last_text()
 
 
+async def test_forecast_button(bot_env, session, accounts):
+    admin = Harness(1)
+    await admin.send("💰 Остаток кассы")
+    await admin.press(admin.find("fc:28"))
+    assert "Прогноз остатка · 4 нед." in admin.last_text()
+    await admin.press("fc:56")
+    assert "Прогноз остатка · 8 нед." in admin.last_text()
+
+
 async def test_owner_notifications(bot_env, session, accounts):
     """Брат (второй администратор) записывает крупный расход и отменяет операцию — владелец получает уведомления."""
     from nigget_finance.db.models import Role, User as DbUser
