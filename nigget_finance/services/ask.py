@@ -38,7 +38,7 @@ def is_question(text: str) -> bool:
     return t.endswith("?") or bool(words & QUESTION_WORDS)
 
 
-INTENTS = ["expense", "income", "balance", "forecast", "partner_debt", "client_debt", "advance", "object", "unknown"]
+INTENTS = ["expense", "income", "balance", "forecast", "partner_debt", "client_debt", "advance", "object", "payroll", "unknown"]
 GROUPS = ["salary", "partner", "assembler", "other"]
 
 SCHEMA = {
@@ -108,6 +108,7 @@ intent:
 - client_debt — сколько клиенты должны нам по договорам;
 - advance — у кого сколько денег под отчётом (подотчёт);
 - object — прибыль/маржа/итоги по объекту (заказу) целиком;
+- payroll — кому сколько осталось выплатить зарплату, зарплатная ведомость (start — месяц ведомости, по умолчанию текущий);
 - unknown — вопрос не о деньгах компании или непонятен.
 
 start/end — даты ГГГГ-ММ-ДД включительно. Готовые периоды (бери отсюда, не считай сам):
@@ -248,6 +249,14 @@ async def answer(session: AsyncSession, q: Query) -> str:
 
         days = max(7, min(90, ((q.end - today()).days + 1) if q.end and q.end > today() else 28))
         return f"{head}\n\n" + forecast.text(await forecast.build(session, today(), days))
+    if q.intent == "payroll":
+        from .payroll import sheet_text
+
+        shift = 0
+        if q.start:
+            shift = (q.start.year - today().year) * 12 + q.start.month - today().month
+        text, _ = await sheet_text(session, min(0, shift))
+        return f"{head}\n\n{text}"
     if q.intent == "balance":
         return f"{head}\n\n" + await analytics.balances_text(session, today())
     if q.intent == "partner_debt":

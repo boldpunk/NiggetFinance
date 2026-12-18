@@ -19,7 +19,7 @@ from ..config import get_settings
 from ..db.seed import seed
 from ..db.session import init_engine, session_scope
 from . import alerts, scheduler
-from .handlers import advances, ask, cash, common, directories, objects, ops, recurring, reports, settings, statements
+from .handlers import advances, ask, cash, payroll, common, directories, objects, ops, recurring, reports, settings, statements
 from .middlewares import AuthSessionMiddleware
 from .render import h
 from .storage import PostgresStorage
@@ -115,7 +115,7 @@ def build_dispatcher() -> Dispatcher:
     dp.message.outer_middleware(mw)
     dp.callback_query.outer_middleware(mw)
     dp.include_routers(common.router, ask.router, ops.router, cash.router, reports.router, directories.router, objects.router,
-                       advances.router, recurring.router, statements.router, settings.router,
+                       advances.router, payroll.router, recurring.router, statements.router, settings.router,
                        common.fallback)
     return dp
 

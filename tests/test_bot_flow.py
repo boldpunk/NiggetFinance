@@ -605,6 +605,44 @@ async def test_quick_undo(bot_env, session, accounts):
     assert (await session.get(Transaction, tx2_id)).cancel_reason == "ошибся"
 
 
+async def test_payroll(bot_env, session, accounts):
+    """Оклад → ведомость: выплачено (включая аванс) и остаток; выплата остатка в одно нажатие."""
+    from nigget_finance.db.models import Employee
+
+    e = Employee(name="Аброр ака")
+    session.add(e)
+    await session.commit()
+    eid = e.id
+    admin = Harness(1)
+    await admin.press(f"pp:employee:{eid}")
+    assert "Оклад: не задан" in admin.last_text()
+    await admin.press(f"sal:{eid}")
+    await admin.send("500$ + 2 000 000 сум")
+    assert "Оклад «Аброр ака»: 500 $ + 2 000 000 сум" in admin.last_text()
+    await admin.send("200$ Аброр ака аванс")
+    await admin.click("⚠️ Подтвердить")
+    await admin.press("pay:0")
+    text = admin.last_text()
+    assert "выдано 200 $ · осталось <b>300 $</b>" in text and "осталось <b>2 000 000 сум</b>" in text
+    assert "Осталось выплатить" in text
+    # выплата остатка: готовая операция на 300 $
+    await admin.press(f"payout:{eid}:USD")
+    card = admin.last_text()
+    assert "300 $" in card and "Аброр ака" in card
+    await admin.click("⚠️ Подтвердить")
+    await admin.press("pay:0")
+    assert "✅ выплачено" in admin.last_text()
+    await admin.press(f"payout:{eid}:USD")
+    assert any("уже всё выплачено" in (getattr(c, "text", "") or "") for c in admin.session.calls)
+    # прошлый месяц — пусто
+    await admin.press("pay:-1")
+    assert "Аброр ака</b>: оклад 500 $ · выдано 0 $" in admin.last_text()
+    # оператор не меняет оклад
+    op = Harness(2)
+    await op.press(f"sal:{eid}")
+    assert not any("Оклад «" in t for t in op.texts())
+
+
 async def test_owner_notifications(bot_env, session, accounts):
     """Брат (второй администратор) записывает крупный расход и отменяет операцию — владелец получает уведомления."""
     from nigget_finance.db.models import Role, User as DbUser

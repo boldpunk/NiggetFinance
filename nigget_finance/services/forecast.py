@@ -41,6 +41,7 @@ class Forecast:
     overdue: list[tuple[str, str, Decimal]] = field(default_factory=list)  # (объект, валюта, сумма)
     undated: dict[str, Decimal] = field(default_factory=dict)  # долги клиентов без срока
     partner_debt: dict[str, Decimal] = field(default_factory=dict)
+    salaries_left: dict[str, Decimal] = field(default_factory=dict)  # оклады, ещё не выплаченные в этом месяце
 
     def total(self, cur: str, sign: int) -> Decimal:
         return sum((e.amount for e in self.events if e.currency == cur and (e.amount > 0) == (sign > 0)), ZERO)
@@ -111,6 +112,12 @@ async def build(session: AsyncSession, start: date, days: int = 28) -> Forecast:
     for pd in await debts.summary(session):
         if pd.remaining > 0:
             fc.partner_debt[pd.currency] = fc.partner_debt.get(pd.currency, ZERO) + pd.remaining
+    from . import payroll
+
+    sheet = await payroll.sheet(session, *payroll.month_bounds(start))
+    for cur in CURS:
+        if left := sheet.total("left", cur):
+            fc.salaries_left[cur] = left
     fc.events.sort(key=lambda e: (e.day, e.amount))
     return fc
 
@@ -145,6 +152,8 @@ def text(fc: Forecast) -> str:
             f"{escape(n)} {fmt_money(v, c)}" for n, c, v in fc.overdue[:5]))
     if fc.undated:
         extra.append("долги клиентов без срока: " + " · ".join(fmt_money(v, c) for c, v in fc.undated.items()))
+    if fc.salaries_left:
+        extra.append("осталось выплатить зарплат за месяц: " + " · ".join(fmt_money(v, c) for c, v in fc.salaries_left.items()))
     if fc.partner_debt:
         extra.append("мы должны партнёрам: " + " · ".join(fmt_money(v, c) for c, v in fc.partner_debt.items()))
     if extra:
