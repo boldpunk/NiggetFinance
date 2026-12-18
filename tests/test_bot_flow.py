@@ -574,6 +574,37 @@ async def test_forecast_button(bot_env, session, accounts):
     assert "Прогноз остатка · 8 нед." in admin.last_text()
 
 
+async def test_quick_undo(bot_env, session, accounts):
+    """«↩️ Отменить» сразу после записи — без причины, только автор и только 5 минут."""
+    from datetime import timedelta
+
+    from nigget_finance.db.models import Transaction, TxStatus
+
+    admin = Harness(1)
+    await admin.send("300$ Blum — Селхоз")
+    await admin.click("⚠️ Подтвердить")
+    undo = admin.button("↩️ Отменить")
+    await admin.press(undo)
+    assert "отменена — как будто её и не было" in admin.last_text()
+    tx = await session.scalar(select(Transaction).order_by(Transaction.id.desc()))
+    assert tx.status == TxStatus.CANCELLED and tx.cancel_reason == "Отменено автором сразу после записи"
+    await admin.press(undo)
+    assert any("уже отменена" in (getattr(c, "text", "") or "") for c in admin.session.calls)
+    # через 5 минут — обычная отмена с причиной
+    await admin.send("100$ Blum — Селхоз")
+    await admin.click("⚠️ Подтвердить")
+    undo = admin.button("↩️ Отменить")
+    tx2 = await session.scalar(select(Transaction).where(Transaction.status == TxStatus.ACTIVE))
+    tx2.created_at = tx2.created_at - timedelta(minutes=6)
+    tx2_id = tx2.id
+    await session.commit()
+    await admin.press(undo)
+    assert "Укажите причину" in admin.last_text()
+    await admin.send("ошибся")
+    session.expire_all()
+    assert (await session.get(Transaction, tx2_id)).cancel_reason == "ошибся"
+
+
 async def test_owner_notifications(bot_env, session, accounts):
     """Брат (второй администратор) записывает крупный расход и отменяет операцию — владелец получает уведомления."""
     from nigget_finance.db.models import Role, User as DbUser
