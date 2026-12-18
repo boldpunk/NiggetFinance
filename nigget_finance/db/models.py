@@ -134,6 +134,12 @@ class _PersonMixin(TimestampMixin):
 
 class Employee(_PersonMixin, Base):
     __tablename__ = "employees"
+    # оклад в месяц (может быть в обеих валютах); пусто — без фиксированного оклада
+    salary_usd: Mapped[Decimal | None] = mapped_column(MONEY)
+    salary_uzs: Mapped[Decimal | None] = mapped_column(MONEY)
+
+    def salary(self, currency: str) -> Decimal | None:
+        return self.salary_usd if currency == "USD" else self.salary_uzs
     __table_args__ = (Index("ux_employees_name", text("lower(name)"), unique=True),)
 
 

@@ -11,6 +11,7 @@ from ... import APP_NAME
 from ...db.models import ROLE_LABEL, Role, User
 from ...services import stt
 from ...services.transactions import load_directory
+from ...timeutil import fmt_date, today
 from ..flow import INPUT_HANDLERS, Input, stop_expect
 from ..render import h
 from ..ui import MENU_BUTTONS, can_write, main_menu
@@ -41,6 +42,7 @@ HELP = (
     "/backdate — запись задним числом\n"
     "/op_123 — открыть операцию №123\n"
     "/find текст — поиск операций\n"
+    "Вопрос обычным языком: «Сколько потратили на BYD в этом месяце?» — текстом или голосом\n"
     "/cancel — прервать текущий ввод\n"
     "/id — ваш Telegram ID"
 )
@@ -95,6 +97,11 @@ async def take_pending_files(state: FSMContext) -> list[dict] | None:
 
 @fallback.message(F.text, ~F.text.startswith("/"))
 async def on_text(message: Message, state: FSMContext, session: AsyncSession, user: User) -> None:
+    from ...services.ask import is_question
+    from .ask import answer_question
+
+    if is_question(message.text or "") and message.reply_to_message is None:
+        return await answer_question(message, session, message.text or "")
     if not can_write(user):
         await message.answer("У вас доступ только для просмотра отчётов и остатков.")
         return
@@ -118,6 +125,33 @@ def _file_of(message: Message) -> dict | None:
     if doc and ((doc.mime_type or "").startswith("image/") or doc.mime_type == "application/pdf"):
         return {"file_id": doc.file_id, "file_unique_id": doc.file_unique_id, "kind": "document"}
     return None
+
+
+async def _from_receipt(message: Message, state: FSMContext, session: AsyncSession, user: User, bot: Bot,
+                        f: dict) -> bool:
+    """Фото чека без подписи: читаем сумму и продавца и готовим операцию с этим фото.
+    False — не чек или прочитать не удалось (тогда фото ждёт текст операции, как раньше)."""
+    from ...services import llm, receipts
+
+    mime = "image/jpeg" if f["kind"] == "photo" else (message.document.mime_type or "")  # type: ignore[union-attr]
+    if not mime.startswith("image/"):
+        return False
+    status = await message.answer("🧾 Читаю чек…")
+    try:
+        buf = await bot.download(f["file_id"])
+        r = await receipts.read(buf.read(), mime)  # type: ignore[union-attr]
+    except llm.LLMError:
+        await status.delete()
+        return False
+    if r is None:
+        await status.edit_text("🧾 На фото не нашёл итоговую сумму.")
+        return False
+    note = ""
+    if r.day and r.day != today():
+        note = f"\nДата на чеке: {fmt_date(r.day)} — если операция не сегодняшняя, запишите её через /backdate."
+    await status.edit_text(f"🧾 С чека: «<i>{h(r.as_text())}</i>»{note}")
+    await start_from_text(message, state, session, user, r.as_text(), attachments=[f])
+    return True
 
 
 @fallback.message(F.photo | F.document)
@@ -165,6 +199,8 @@ async def on_photo(message: Message, state: FSMContext, session: AsyncSession, u
             d.attachments.append(f)
             await put_draft(state, did, d)
             return
+    if not message.media_group_id and await _from_receipt(message, state, session, user, bot, f):
+        return
     pending = list(data.get("pending_files") or []) + [f]
     await state.update_data(pending_files=pending[-10:])
     if len(pending) == 1:
@@ -175,10 +211,8 @@ async def on_photo(message: Message, state: FSMContext, session: AsyncSession, u
 
 @fallback.message(F.voice | F.audio | F.video_note)
 async def on_voice(message: Message, state: FSMContext, session: AsyncSession, user: User, bot: Bot) -> None:
-    """Голосовое → OpenAI Speech-to-Text → тот же разбор, что и для текста (с подтверждением)."""
-    if not can_write(user):
-        await message.answer("У вас доступ только для просмотра отчётов и остатков.")
-        return
+    """Голосовое → OpenAI Speech-to-Text → тот же разбор, что и для текста (с подтверждением).
+    Вопрос голосом («Сколько потратили на BYD?») — ответ по базе."""
     media = message.voice or message.audio or message.video_note
     if media is not None and getattr(media, "duration", 0) and media.duration > 300:
         await message.answer("Голосовое слишком длинное (больше 5 минут). Разбейте на несколько сообщений.")
@@ -196,6 +230,15 @@ async def on_voice(message: Message, state: FSMContext, session: AsyncSession, u
         await status.edit_text(f"⚠️ Не удалось распознать голосовое: {h(str(e))[:300]}\nОтправьте операцию текстом.")
         return
     await status.edit_text(f"🎙 Распознано: «<i>{h(text)}</i>»")
+    from ...services.ask import is_question
+    from .ask import answer_question
+
+    aw = (await state.get_data()).get("awaiting") or {}
+    if not aw and is_question(text):
+        return await answer_question(message, session, text)
+    if not can_write(user):
+        await message.answer("У вас доступ только для просмотра отчётов и остатков.")
+        return
     from ...services.parser import split_spoken
     as_text = message.model_copy(update={"text": text}).as_(bot)
     aw = (await state.get_data()).get("awaiting") or {}

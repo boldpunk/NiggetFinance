@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from datetime import timedelta
 
 from aiogram import F, Router
 from aiogram.filters import Command
@@ -30,7 +31,7 @@ from ...services.transactions import (
     save_draft,
     update_from_draft,
 )
-from ...timeutil import fmt_date, parse_date, today
+from ...timeutil import fmt_date, now, parse_date, today
 from ..flow import drop_draft, expect, get_draft, on_input, put_draft, stop_expect
 from ..render import draft_card, h, tx_card, tx_history
 from ..ui import BTN_EXPENSE, BTN_INCOME, can_write, deny, grid, kb, reply
@@ -407,7 +408,40 @@ async def cb_draft_confirm(cb: CallbackQuery, state: FSMContext, session: AsyncS
         f"{h(i.account.name)} {fmt_money(balances.get(i.account_id, 0), i.currency)}" for i in tx.items))
     if not await get_cash_day(session, today()):
         lines.append("\n⚠️ Касса на сегодня не открыта — нажмите «🔓 Открыть кассу».")
-    await reply(cb, "\n".join(lines), kb([[("✏️ Изменить", f"tx:ed:{tx.id}"), ("❌ Отменить", f"tx:cx:{tx.id}")]]))
+    undo = ("↩️ Отменить", f"undo:{tx.id}") if what == "created" else ("❌ Отменить", f"tx:cx:{tx.id}")
+    await reply(cb, "\n".join(lines), kb([[("✏️ Изменить", f"tx:ed:{tx.id}"), undo]]))
+
+
+UNDO_MINUTES = 5
+
+
+@router.callback_query(F.data.startswith("undo:"))
+async def cb_undo(cb: CallbackQuery, state: FSMContext, session: AsyncSession, user: User) -> None:
+    """«↩️ Отменить» сразу после записи: автор отменяет без причины в течение 5 минут.
+    Позже или чужую операцию — обычная отмена с причиной."""
+    if not can_write(user):
+        return await deny(cb)
+    tx = await session.get(Transaction, int(cb.data.split(":")[1]))  # type: ignore[union-attr]
+    if tx is None:
+        return await cb.answer("Операция не найдена.", show_alert=True)
+    if tx.status == TxStatus.CANCELLED:
+        return await cb.answer("Операция уже отменена.", show_alert=True)
+    ok, why = await can_edit(session, user, tx)
+    if not ok:
+        return await cb.answer(why[:190], show_alert=True)
+    fresh = tx.author_id == user.id and tx.created_at and now() - tx.created_at <= timedelta(minutes=UNDO_MINUTES)
+    if not fresh:
+        await expect(state, "cancel_reason", tx_id=tx.id)
+        return await reply(cb, f"Прошло больше {UNDO_MINUTES} минут — отмена операции #{tx.id} с причиной.\n"
+                               "Укажите причину отмены (обязательно):", edit=False)
+    reason = "Отменено автором сразу после записи"
+    await cancel_transaction(session, tx, user, reason)
+    await session.commit()
+    await reply(cb, f"↩️ Операция #{tx.id} отменена — как будто её и не было. Остатки пересчитаны.\n"
+                    + tx_line(tx))
+    from .. import notify
+
+    await notify.on_changed(cb.bot, session, tx, user, "cancel", reason)  # type: ignore[arg-type]
 
 
 @router.callback_query(F.data.startswith("dall:"))

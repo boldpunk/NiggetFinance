@@ -534,6 +534,115 @@ async def test_retry_on_network_error():
         await mw(flaky, None, GetUpdates())
 
 
+async def test_question_in_plain_words(bot_env, session, accounts, monkeypatch):
+    """«Сколько потратили на BYD?» — модель разбирает вопрос (здесь подменена), сумму считает бот."""
+    from nigget_finance.services import llm
+
+    seen = {}
+
+    async def fake_llm(system, user, schema, name="answer", timeout=60):
+        seen["system"], seen["user"] = system, user
+        return {"intent": "expense", "start": "2000-01-01", "end": "2100-01-01", "period_label": "всё время",
+                "person": None, "object": "BYD", "client": None, "group": None, "category": None, "search": None,
+                "understood": "Расходы по объекту BYD"}
+
+    monkeypatch.setattr(llm, "chat_json", fake_llm)
+    admin = Harness(1)
+    await admin.send("700$ Aluframe — BYD")
+    await admin.click("⚠️ Подтвердить")
+    viewer = Harness(3)  # наблюдатель тоже может спрашивать
+    await viewer.send("Сколько потратили на BYD?")
+    assert "Расходы по объекту BYD" in viewer.last_text() and "−700 $" in viewer.last_text()
+    assert "BYD" in seen["system"] and seen["user"] == "Сколько потратили на BYD?"
+    # голосом
+    from nigget_finance.services import stt
+
+    async def fake_stt(audio, filename="voice.ogg", prompt=""):
+        return "BYD га канча харажат кетди?"
+
+    monkeypatch.setattr(stt, "transcribe", fake_stt)
+    await admin.send_voice()
+    assert "−700 $" in admin.last_text()
+
+
+async def test_forecast_button(bot_env, session, accounts):
+    admin = Harness(1)
+    await admin.send("💰 Остаток кассы")
+    await admin.press(admin.find("fc:28"))
+    assert "Прогноз остатка · 4 нед." in admin.last_text()
+    await admin.press("fc:56")
+    assert "Прогноз остатка · 8 нед." in admin.last_text()
+
+
+async def test_quick_undo(bot_env, session, accounts):
+    """«↩️ Отменить» сразу после записи — без причины, только автор и только 5 минут."""
+    from datetime import timedelta
+
+    from nigget_finance.db.models import Transaction, TxStatus
+
+    admin = Harness(1)
+    await admin.send("300$ Blum — Селхоз")
+    await admin.click("⚠️ Подтвердить")
+    undo = admin.button("↩️ Отменить")
+    await admin.press(undo)
+    assert "отменена — как будто её и не было" in admin.last_text()
+    tx = await session.scalar(select(Transaction).order_by(Transaction.id.desc()))
+    assert tx.status == TxStatus.CANCELLED and tx.cancel_reason == "Отменено автором сразу после записи"
+    await admin.press(undo)
+    assert any("уже отменена" in (getattr(c, "text", "") or "") for c in admin.session.calls)
+    # через 5 минут — обычная отмена с причиной
+    await admin.send("100$ Blum — Селхоз")
+    await admin.click("⚠️ Подтвердить")
+    undo = admin.button("↩️ Отменить")
+    tx2 = await session.scalar(select(Transaction).where(Transaction.status == TxStatus.ACTIVE))
+    tx2.created_at = tx2.created_at - timedelta(minutes=6)
+    tx2_id = tx2.id
+    await session.commit()
+    await admin.press(undo)
+    assert "Укажите причину" in admin.last_text()
+    await admin.send("ошибся")
+    session.expire_all()
+    assert (await session.get(Transaction, tx2_id)).cancel_reason == "ошибся"
+
+
+async def test_payroll(bot_env, session, accounts):
+    """Оклад → ведомость: выплачено (включая аванс) и остаток; выплата остатка в одно нажатие."""
+    from nigget_finance.db.models import Employee
+
+    e = Employee(name="Аброр ака")
+    session.add(e)
+    await session.commit()
+    eid = e.id
+    admin = Harness(1)
+    await admin.press(f"pp:employee:{eid}")
+    assert "Оклад: не задан" in admin.last_text()
+    await admin.press(f"sal:{eid}")
+    await admin.send("500$ + 2 000 000 сум")
+    assert "Оклад «Аброр ака»: 500 $ + 2 000 000 сум" in admin.last_text()
+    await admin.send("200$ Аброр ака аванс")
+    await admin.click("⚠️ Подтвердить")
+    await admin.press("pay:0")
+    text = admin.last_text()
+    assert "выдано 200 $ · осталось <b>300 $</b>" in text and "осталось <b>2 000 000 сум</b>" in text
+    assert "Осталось выплатить" in text
+    # выплата остатка: готовая операция на 300 $
+    await admin.press(f"payout:{eid}:USD")
+    card = admin.last_text()
+    assert "300 $" in card and "Аброр ака" in card
+    await admin.click("⚠️ Подтвердить")
+    await admin.press("pay:0")
+    assert "✅ выплачено" in admin.last_text()
+    await admin.press(f"payout:{eid}:USD")
+    assert any("уже всё выплачено" in (getattr(c, "text", "") or "") for c in admin.session.calls)
+    # прошлый месяц — пусто
+    await admin.press("pay:-1")
+    assert "Аброр ака</b>: оклад 500 $ · выдано 0 $" in admin.last_text()
+    # оператор не меняет оклад
+    op = Harness(2)
+    await op.press(f"sal:{eid}")
+    assert not any("Оклад «" in t for t in op.texts())
+
+
 async def test_owner_notifications(bot_env, session, accounts):
     """Брат (второй администратор) записывает крупный расход и отменяет операцию — владелец получает уведомления."""
     from nigget_finance.db.models import Role, User as DbUser
@@ -657,6 +766,40 @@ async def test_receipt_photos(bot_env, session, accounts):
     assert "прикреплено к операции" in admin.last_text()
     async with db_session.session_scope() as s:
         assert len((await s.scalars(select(TransactionFile).where(TransactionFile.transaction_id == tx_id))).all()) == 2
+
+
+async def test_receipt_is_read_from_photo(bot_env, session, accounts, monkeypatch):
+    """Фото чека без подписи: бот читает сумму и продавца и готовит операцию с этим фото."""
+    from nigget_finance.db.models import TransactionFile
+    from nigget_finance.services import llm
+
+    async def fake_vision(system, user, schema, name="answer", timeout=60):
+        assert name == "receipt" and user[1]["type"] == "image_url"
+        return {"is_receipt": True, "total": "450000.00", "currency": "UZS", "vendor": "Korzinka (ООО)",
+                "what": "саморезы и петли", "date": "2020-01-05"}
+
+    monkeypatch.setattr(llm, "chat_json", fake_vision)
+    admin = Harness(1)
+    admin.session.file_bytes = b"\xff\xd8jpeg"
+    await admin.send_photo(None, uid="r1")
+    texts = admin.texts()
+    assert any("С чека: «<i>450 000 сум саморезы и петли Korzinka ООО</i>»" in t for t in texts)
+    assert any("Дата на чеке: 05.01.2020" in t for t in texts)
+    card = admin.last_text()
+    assert "450 000 сум" in card and "📎 Прикреплено фото: 1" in card
+    await admin.click("📦 Прочий расход")
+    await admin.click(admin.last_markup().inline_keyboard[0][0].text)
+    await admin.click("⚠️ Подтвердить")
+    async with db_session.session_scope() as s:
+        assert [f.file_id for f in (await s.scalars(select(TransactionFile))).all()] == ["big-r1"]
+
+    # не чек — фото ждёт текст операции, как раньше
+    async def not_receipt(*a, **k):
+        return {"is_receipt": False, "total": None, "currency": None, "vendor": None, "what": None, "date": None}
+
+    monkeypatch.setattr(llm, "chat_json", not_receipt)
+    await admin.send_photo(None, uid="r2")
+    assert "Фото получено" in admin.last_text()
 
 
 async def test_voice_with_two_operations(bot_env, session, accounts, monkeypatch):
