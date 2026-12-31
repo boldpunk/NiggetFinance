@@ -11,9 +11,11 @@ from aiogram.types import (
     KeyboardButton,
     Message,
     ReplyKeyboardMarkup,
+    WebAppInfo,
 )
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
+from ..config import get_settings
 from ..db.models import Role, User
 from ..services.analytics import PERIODS
 
@@ -62,6 +64,15 @@ def kb(rows: Iterable[Iterable[tuple[str, str]]]) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[[InlineKeyboardButton(text=t, callback_data=c) for t, c in row] for row in rows]
     )
+
+
+def app_kb(text: str = "📱 Открыть приложение", to: str = "") -> InlineKeyboardMarkup | None:
+    """Кнопка Mini App; None, если адрес приложения не настроен. to — сразу нужный экран: «tx/123», «new»."""
+    url = get_settings().app_url
+    if not url:
+        return None
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+        text=text, web_app=WebAppInfo(url=f"{url}/?to={to}" if to else url))]])
 
 
 def grid(buttons: list[tuple[str, str]], columns: int = 2, extra: list[list[tuple[str, str]]] | None = None) -> InlineKeyboardMarkup:

@@ -526,7 +526,8 @@ def parse_message(
         note_parts.insert(0, " ".join(name_words))
 
     draft.note = " ".join(p for p in note_parts if p).strip()
-    if draft.group in ("salary",) and draft.object and not draft.note and not known:
+    is_object = any(norm(o) == norm(draft.object) for o in directory.objects)
+    if draft.group in ("salary",) and draft.object and not draft.note and not known and not is_object:
         draft.note, draft.object = draft.object, ""
     return draft
 

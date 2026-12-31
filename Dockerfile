@@ -22,4 +22,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY . .
 
+# Mini App и /health
+EXPOSE 8080
+
 CMD ["sh", "-c", "alembic upgrade head && python -m nigget_finance.bot.main"]

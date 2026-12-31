@@ -66,3 +66,14 @@ async def directory(session):
 
 def D(x) -> Decimal:
     return Decimal(str(x))
+
+
+@pytest.fixture(autouse=True)
+def no_real_llm(monkeypatch):
+    """В тестах никаких обращений к OpenAI: тест, которому нужна модель, подменяет chat_json сам."""
+    from nigget_finance.services import llm
+
+    async def offline(*a, **k):
+        raise llm.LLMNotConfigured("нет сети в тестах")
+
+    monkeypatch.setattr(llm, "chat_json", offline)

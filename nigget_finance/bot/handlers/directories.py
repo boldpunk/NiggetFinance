@@ -50,6 +50,8 @@ async def list_people(event, session: AsyncSession, user: User, kind: str, show_
         extra.append([("➕ Добавить", f"pa:{kind}")])
     if kind == "partner":
         extra.append([("💳 Задолженности", "debt:list")])
+    if kind == "employee":
+        extra.append([("📋 Зарплатная ведомость", "pay:0")])
     if not show_all:
         extra.append([("Показать отключённых", f"pl:{kind}")])
     await reply(event, "\n".join(lines), grid(buttons, 2, extra))
@@ -78,6 +80,10 @@ async def person_card(event, session: AsyncSession, user: User, kind: str, pid: 
     lines = [f"<b>{h(person.name)}</b> — {ONE[kind]}" + ("" if person.is_active else " (отключён)")]
     if person.alias_list:
         lines.append(f"Синонимы для распознавания: {h(', '.join(person.alias_list))}")
+    if kind == "employee":
+        from .payroll import salary_text
+
+        lines.append(f"Оклад: {salary_text(person)}")
     lines.append(f"За текущий месяц: {fmt_totals(m[0], '—')} ({m[1]} опер.)")
     lines.append(f"За {year.start.year} год: {fmt_totals(y[0], '—')} ({y[1]} опер.)")
     rows = [[("📜 Операции", f"ps:{kind}:{pid}")]]
@@ -89,6 +95,8 @@ async def person_card(event, session: AsyncSession, user: User, kind: str, pid: 
                 by_cur[r.accrual.currency] = by_cur.get(r.accrual.currency, 0) + r.remaining  # type: ignore[operator]
             lines.append("Долг: " + ", ".join(fmt_money(v, c) for c, v in by_cur.items()))  # type: ignore[arg-type]
         rows.append([("💳 Долги", f"debt:p:{pid}"), ("➕ Начислить", f"debt:new:{pid}")])
+    if kind == "employee":
+        rows.append([("📋 Ведомость", "pay:0")] + ([("💵 Оклад", f"sal:{pid}")] if is_admin(user) else []))
     if is_admin(user):
         rows.append([("✏️ Переименовать", f"pe:{kind}:{pid}:name"), ("🏷 Синонимы", f"pe:{kind}:{pid}:aliases")])
         rows.append([("🚫 Отключить" if person.is_active else "✅ Включить", f"pt:{kind}:{pid}")])

@@ -52,6 +52,11 @@ def schedule_label(rp: RecurringPayment) -> str:
 def is_due(rp: RecurringPayment, day: date) -> bool:
     if not rp.is_active or rp.last_fired_on == day:
         return False
+    return falls_on(rp, day)
+
+
+def falls_on(rp: RecurringPayment, day: date) -> bool:
+    """Приходится ли платёж по графику на этот день (без учёта того, записан ли он уже)."""
     if rp.day_of_month:
         last = calendar.monthrange(day.year, day.month)[1]
         return day.day == min(rp.day_of_month, last)

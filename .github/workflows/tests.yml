@@ -42,6 +42,8 @@ jobs:
           pg_dump --version
       - name: Проверка кода (pyflakes)
         run: python -m pyflakes nigget_finance tests
+      - name: Синтаксис приложения (Mini App)
+        run: for f in nigget_finance/webapp/static/*.js; do node --check "$f"; done
       - name: Миграции применяются и совпадают с моделями
         run: |
           psql postgresql://postgres@localhost:5432/postgres -c "CREATE DATABASE nigget_migrations"

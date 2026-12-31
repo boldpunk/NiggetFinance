@@ -20,6 +20,18 @@ class Settings(BaseSettings):
     # Распознавание голосовых (OpenAI). Ключ можно не задавать, если его подставляет прокси окружения.
     openai_api_key: str = ""
     stt_model: str = "gpt-4o-transcribe"
+    llm_model: str = "gpt-4.1-mini"  # разбор вопросов и фото чеков
+
+    # Mini App: порт HTTP-сервера и публичный https-адрес (на Railway домен подставляется сам)
+    port: int = 8080
+    webapp_url: str = ""
+    railway_public_domain: str = ""
+
+    @property
+    def app_url(self) -> str:
+        """Адрес приложения для кнопок Telegram; пусто — кнопок нет (Telegram принимает только https)."""
+        url = self.webapp_url or (f"https://{self.railway_public_domain}" if self.railway_public_domain else "")
+        return url if url.startswith("https://") else ""
 
     @field_validator("database_url", mode="after")
     @classmethod

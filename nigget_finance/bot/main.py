@@ -13,21 +13,24 @@ from aiogram.enums import ParseMode
 from aiogram.client.session.middlewares.base import BaseRequestMiddleware
 from aiogram.exceptions import TelegramNetworkError, TelegramRetryAfter, TelegramServerError
 from aiogram.methods import GetUpdates
-from aiogram.types import BotCommand, ErrorEvent
+from aiogram.types import BotCommand, ErrorEvent, MenuButtonDefault, MenuButtonWebApp, WebAppInfo
 
 from ..config import get_settings
 from ..db.seed import seed
 from ..db.session import init_engine, session_scope
+from ..webapp import server as webapp
 from . import alerts, scheduler
-from .handlers import advances, cash, common, directories, objects, ops, recurring, reports, settings, statements
+from .handlers import advances, ask, cash, payroll, common, directories, objects, ops, recurring, reports, settings, statements
 from .middlewares import AuthSessionMiddleware
 from .render import h
 from .storage import PostgresStorage
 
 COMMANDS = [
     BotCommand(command="start", description="Главное меню"),
+    BotCommand(command="app", description="Открыть приложение"),
     BotCommand(command="backdate", description="Операция задним числом"),
     BotCommand(command="find", description="Поиск операций"),
+    BotCommand(command="ask", description="Вопрос о деньгах обычным языком"),
     BotCommand(command="cancel", description="Прервать ввод"),
     BotCommand(command="help", description="Помощь"),
     BotCommand(command="id", description="Мой Telegram ID"),
@@ -113,10 +116,19 @@ def build_dispatcher() -> Dispatcher:
     mw = AuthSessionMiddleware()
     dp.message.outer_middleware(mw)
     dp.callback_query.outer_middleware(mw)
-    dp.include_routers(common.router, ops.router, cash.router, reports.router, directories.router, objects.router,
-                       advances.router, recurring.router, statements.router, settings.router,
+    dp.include_routers(common.router, ask.router, ops.router, cash.router, reports.router, directories.router, objects.router,
+                       advances.router, payroll.router, recurring.router, statements.router, settings.router,
                        common.fallback)
     return dp
+
+
+async def set_menu_button(bot: Bot, url: str) -> None:
+    """Кнопка приложения слева от поля ввода. Нет адреса — обычное меню команд. Сбой не мешает запуску бота."""
+    try:
+        await bot.set_chat_menu_button(menu_button=MenuButtonWebApp(text="Касса", web_app=WebAppInfo(url=url)) if url
+                                       else MenuButtonDefault())
+    except Exception as e:  # noqa: BLE001
+        logging.getLogger(__name__).warning("Не удалось настроить кнопку приложения: %s", e)
 
 
 async def main() -> None:
@@ -133,6 +145,8 @@ async def main() -> None:
     alerts.init(bot)
     await alerts.mark_started()
     await scheduler.start(bot)
+    runner = await webapp.start(bot)
+    await set_menu_button(bot, cfg.app_url if runner else "")
     if os.environ.get("VERIFY_BACKUP_ON_START") == "1":
         # разовая проверка резервного копирования на сервере (результат — в логе)
         asyncio.get_running_loop().create_task(scheduler.backup_and_verify())
@@ -140,6 +154,8 @@ async def main() -> None:
     try:
         await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
     finally:
+        if runner:
+            await runner.cleanup()
         await alerts.mark_stopped()
 
 
