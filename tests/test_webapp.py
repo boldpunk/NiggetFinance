@@ -205,6 +205,8 @@ async def test_cancel(web, session, form):
     assert (await web.call(f"tx/{tx_id}"))["undo"] is False  # чужая операция: администратору нужна причина
     assert "причину" in (await web.call(f"tx/{tx_id}/cancel", {}, status=400))["error"]
     await web.call(f"tx/{tx_id}/cancel", {}, uid=2)  # автор сразу после записи
+    await web.settle()
+    assert "Операция отменена" in web.bot.sent[-1][2] and web.bot.sent[-1][1] == 1  # владелец узнаёт и о быстрой отмене
     second = (await web.call("tx", form(), uid=2))["id"]
     await web.call(f"tx/{second}/cancel", {"reason": "ошибка"})
     assert (await web.call(f"tx/{second}"))["history"][-1]["reason"] == "ошибка"

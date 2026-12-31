@@ -557,13 +557,11 @@ async def post_cancel(request: web.Request) -> web.Response:
     if not ok:
         raise BadRequest(why)
     reason = _str((await _body(request)).get("reason"), 500)
-    quick = not reason and _can_undo(tx, user)
-    if quick:
+    if not reason and _can_undo(tx, user):
         reason = "Отменено автором сразу после записи"
     await cancel_transaction(session, tx, user, reason)
     await session.commit()
-    if not quick:
-        _notify_tx(request, tx.id, user.id, "cancel", reason)
+    _notify_tx(request, tx.id, user.id, "cancel", reason)
     return web.json_response({"ok": True})
 
 
