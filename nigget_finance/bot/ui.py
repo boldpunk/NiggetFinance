@@ -45,13 +45,14 @@ MENU_ROWS = [
 ]
 MENU_BUTTONS = {b for row in MENU_ROWS for b in row}
 # версия меню: меняется сама при изменении кнопок — у старых клиентов клавиатура обновится
-MENU_VERSION = hashlib.sha1("|".join("·".join(r) for r in MENU_ROWS).encode()).hexdigest()[:10]
+MENU_VERSION = hashlib.sha1(("persistent|" + "|".join("·".join(r) for r in MENU_ROWS)).encode()).hexdigest()[:10]
 
 
 def main_menu() -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
         keyboard=[[KeyboardButton(text=b) for b in row] for row in MENU_ROWS],
         resize_keyboard=True,
+        is_persistent=True,  # меню всегда на экране, когда закрыта клавиатура набора: не нужно искать значок
         input_field_placeholder="Например: 500$ Охун — зарплата",
     )
 

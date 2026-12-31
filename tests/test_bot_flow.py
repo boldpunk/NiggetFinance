@@ -873,6 +873,7 @@ async def test_errors_are_reported_and_menu_refreshes(bot_env, session, monkeypa
     before = len(admin.session.calls)
     await admin.send("💰 Остаток кассы")
     new = [getattr(c, "text", "") or "" for c in admin.session.calls[before:]]
+    assert next(c for c in admin.session.calls[before:] if "Меню обновлено" in (getattr(c, "text", "") or "")).reply_markup.is_persistent
     assert "Меню обновлено" in new[0] and "Остаток кассы" in new[-1]  # сначала клавиатура, потом ответ
     before = len(admin.session.calls)
     await admin.send("💰 Остаток кассы")

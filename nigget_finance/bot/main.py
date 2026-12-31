@@ -154,9 +154,9 @@ async def main() -> None:
     try:
         await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
     finally:
+        await alerts.mark_stopped()  # первым: на остановку Railway даёт 10 секунд
         if runner:
             await runner.cleanup()
-        await alerts.mark_stopped()
 
 
 if __name__ == "__main__":
