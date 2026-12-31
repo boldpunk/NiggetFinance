@@ -14,7 +14,7 @@ from ...services.transactions import load_directory
 from ...timeutil import fmt_date, today
 from ..flow import INPUT_HANDLERS, Input, stop_expect
 from ..render import h
-from ..ui import MENU_BUTTONS, can_write, main_menu
+from ..ui import MENU_BUTTONS, app_kb, can_write, main_menu
 from .ops import EXAMPLES, start_from_text
 
 # Роутер с командами — подключается первым
@@ -39,6 +39,7 @@ HELP = (
     "💼 Подотчёт — деньги на руках у сотрудников, их отчёты и возвраты\n"
     "⚙️ Настройки → Регулярные платежи — напоминания об аренде и зарплатах по графику\n\n"
     "<b>Команды</b>\n"
+    "/app — приложение: касса, запись, объекты, отчёты\n"
     "/backdate — запись задним числом\n"
     "/op_123 — открыть операцию №123\n"
     "/find текст — поиск операций\n"
@@ -58,6 +59,19 @@ async def cmd_start(message: Message, state: FSMContext, user: User) -> None:
         f"Здравствуйте, {h(user.display)}! Роль: {ROLE_LABEL[Role(user.role)]}.\n\n" + HELP,
         reply_markup=main_menu(),
     )
+    if markup := app_kb():
+        await message.answer(APP_TEXT, reply_markup=markup)
+
+
+APP_TEXT = "📱 <b>Приложение</b>: касса, запись операций, объекты и отчёты на одном экране."
+
+
+@router.message(Command("app"))
+async def cmd_app(message: Message, state: FSMContext) -> None:
+    await stop_expect(state)
+    markup = app_kb()
+    await message.answer(APP_TEXT if markup else "Приложение ещё не подключено: у бота не задан адрес (WEBAPP_URL).",
+                         reply_markup=markup)
 
 
 @router.message(Command("help"))

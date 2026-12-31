@@ -1043,3 +1043,22 @@ async def test_job_error_and_crash_restart(bot_env, session, accounts):
     # процесс убили без mark_stopped — следующий старт сообщает
     await alerts.mark_started()
     assert any("аварийной остановки" in t for t in _alerts(h))
+
+
+async def test_app_button_and_menu(session, monkeypatch):
+    """/app и /start дают кнопку Mini App, когда адрес настроен; кнопка меню ставится при запуске."""
+    from nigget_finance.bot.main import set_menu_button
+    from nigget_finance.config import get_settings
+
+    db_session.init_engine(TEST_URL)
+    t = Harness(1)
+    await t.send("/app")
+    assert "не подключено" in t.last_text()
+    monkeypatch.setattr(get_settings(), "webapp_url", "https://example.org")
+    for cmd in ("/app", "/start"):
+        await t.send(cmd)
+        assert t.last_markup().inline_keyboard[0][0].web_app.url == "https://example.org"
+    await set_menu_button(t.bot, "https://example.org")
+    assert t.session.calls[-1].menu_button.web_app.url == "https://example.org"
+    await set_menu_button(t.bot, "")
+    assert t.session.calls[-1].menu_button.type == "default"

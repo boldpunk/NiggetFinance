@@ -13,11 +13,12 @@ from aiogram.enums import ParseMode
 from aiogram.client.session.middlewares.base import BaseRequestMiddleware
 from aiogram.exceptions import TelegramNetworkError, TelegramRetryAfter, TelegramServerError
 from aiogram.methods import GetUpdates
-from aiogram.types import BotCommand, ErrorEvent
+from aiogram.types import BotCommand, ErrorEvent, MenuButtonDefault, MenuButtonWebApp, WebAppInfo
 
 from ..config import get_settings
 from ..db.seed import seed
 from ..db.session import init_engine, session_scope
+from ..webapp import server as webapp
 from . import alerts, scheduler
 from .handlers import advances, ask, cash, payroll, common, directories, objects, ops, recurring, reports, settings, statements
 from .middlewares import AuthSessionMiddleware
@@ -26,6 +27,7 @@ from .storage import PostgresStorage
 
 COMMANDS = [
     BotCommand(command="start", description="Главное меню"),
+    BotCommand(command="app", description="Открыть приложение"),
     BotCommand(command="backdate", description="Операция задним числом"),
     BotCommand(command="find", description="Поиск операций"),
     BotCommand(command="ask", description="Вопрос о деньгах обычным языком"),
@@ -120,6 +122,15 @@ def build_dispatcher() -> Dispatcher:
     return dp
 
 
+async def set_menu_button(bot: Bot, url: str) -> None:
+    """Кнопка приложения слева от поля ввода. Нет адреса — обычное меню команд. Сбой не мешает запуску бота."""
+    try:
+        await bot.set_chat_menu_button(menu_button=MenuButtonWebApp(text="Касса", web_app=WebAppInfo(url=url)) if url
+                                       else MenuButtonDefault())
+    except Exception as e:  # noqa: BLE001
+        logging.getLogger(__name__).warning("Не удалось настроить кнопку приложения: %s", e)
+
+
 async def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     cfg = get_settings()
@@ -134,6 +145,8 @@ async def main() -> None:
     alerts.init(bot)
     await alerts.mark_started()
     await scheduler.start(bot)
+    runner = await webapp.start(bot)
+    await set_menu_button(bot, cfg.app_url if runner else "")
     if os.environ.get("VERIFY_BACKUP_ON_START") == "1":
         # разовая проверка резервного копирования на сервере (результат — в логе)
         asyncio.get_running_loop().create_task(scheduler.backup_and_verify())
@@ -141,6 +154,8 @@ async def main() -> None:
     try:
         await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
     finally:
+        if runner:
+            await runner.cleanup()
         await alerts.mark_stopped()
 
 
