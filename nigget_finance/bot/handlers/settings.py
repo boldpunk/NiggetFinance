@@ -22,7 +22,7 @@ from ...db.models import (
     User,
 )
 from ...money import ZERO, fmt_money, fmt_number, to_decimal
-from ...services import audit, backup, ledger
+from ...services import audit, backup, cash, ledger
 from ...services import settings as cfg
 from ...timeutil import fmt_date, fmt_dt, today
 from ..flow import expect, on_input, stop_expect
@@ -52,7 +52,7 @@ async def cb_settings(cb: CallbackQuery, state: FSMContext, session: AsyncSessio
     parts = cb.data.split(":")  # type: ignore[union-attr]
     action = parts[1]
     admin_only = {"users", "notify", "backup", "audit", "rate_set", "rate_cbu", "rate_auto", "acc_add", "acc_toggle", "acc_default", "cat_add",
-                  "cat_toggle", "user_role", "user_toggle", "user_add", "notify_set", "backup_now", "restore",
+                  "cat_toggle", "user_role", "user_toggle", "user_add", "notify_set", "auto_open", "backup_now", "restore",
                   "restore_ok", "acc_card"}
     if action in admin_only and not is_admin(user):
         return await deny(cb)
@@ -201,7 +201,13 @@ async def cb_settings(cb: CallbackQuery, state: FSMContext, session: AsyncSessio
                                "Пример: <code>123456789 operator Дильноза</code>\n"
                                "Свой ID пользователь может узнать командой /id", edit=False)
 
+    if action == "auto_open":
+        on = await cfg.get(session, cash.AUTO_OPEN, "1") != "1"
+        await cfg.set_value(session, cash.AUTO_OPEN, "1" if on else "0")
+        await audit.log(session, user.id, "update", "setting", None, after={cash.AUTO_OPEN: on})
+        action = "notify"
     if action == "notify":
+        auto = await cfg.get(session, cash.AUTO_OPEN, "1") == "1"
         o = await cfg.get(session, "open_reminder_time", "09:00")
         c = await cfg.get(session, "close_reminder_time", "20:00")
         b = await cfg.get(session, "backup_time", "23:30")
@@ -211,11 +217,15 @@ async def cb_settings(cb: CallbackQuery, state: FSMContext, session: AsyncSessio
 
         limits = fmt_threshold(await thresholds(session))
         return await reply(cb, f"⏰ <b>Уведомления</b> (часовой пояс Asia/Tashkent)\n\n"
-                               f"Открытие кассы: <b>{o}</b>\nПовтор, если касса не открыта: каждые <b>{r}</b> мин\n"
+                               f"Открытие кассы: <b>{o}</b>, " + ("бот открывает сам и переносит остатки" if auto
+                                                                  else "вручную, бот напоминает") + "\n"
+                               f"Повтор, если касса не открыта: каждые <b>{r}</b> мин\n"
                                f"Закрытие дня и отчёт: <b>{c}</b>\nРезервная копия: <b>{b}</b>\n"
                                f"PDF за неделю по воскресеньям: <b>{w}</b>\n\n"
                                f"🔔 Администраторы сразу получают сообщение о расходе от <b>{limits}</b>, "
                                "о любой правке или отмене операции и о закрытии дня (кроме своих действий).", kb([
+                                   [("Открывать кассу вручную" if auto else "Открывать кассу автоматически",
+                                     "set:auto_open")],
                                    [("Открытие", "set:notify_set:open_reminder_time"),
                                     ("Закрытие", "set:notify_set:close_reminder_time")],
                                    [("Повтор (мин)", "set:notify_set:repeat_open_reminder_minutes"),

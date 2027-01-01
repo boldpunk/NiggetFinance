@@ -16,7 +16,7 @@ from sqlalchemy import select
 from ..config import get_settings
 from ..db.models import Role, User
 from ..db.session import session_scope
-from ..services import analytics, backup
+from ..services import analytics, backup, cash, ledger
 from ..services import settings as cfg
 from ..services.transactions import get_cash_day
 from ..timeutil import fmt_date, now, today
@@ -45,7 +45,33 @@ async def _send(chat_ids: list[int], text: str, markup=None) -> None:
             log.warning("Не удалось отправить уведомление %s: %s", cid, e)
 
 
+async def auto_open_cash() -> bool:
+    """Касса открывается сама: остатки переносятся с прошлого дня, приходит одно сообщение.
+    Вызывается в час открытия и при запуске бота, если он в этот час не работал."""
+    from ..money import fmt_money
+
+    async with session_scope() as s:
+        open_t = await cfg.get_time(s, "open_reminder_time", "09:00")
+        close_t = await cfg.get_time(s, "close_reminder_time", "20:00")
+        if not open_t <= now().time().replace(second=0, microsecond=0) < close_t:
+            return False
+        if await cash.auto_open(s, today()) is None:
+            return False
+        opening = await ledger.opening_balances(s, today())
+        rows = [(a.name, fmt_money(opening[a.id][0], a.currency)) for a in await ledger.cash_accounts(s)
+                if opening.get(a.id, (0, False))[0]]
+    text = (f"☀️ Доброе утро! Касса на {fmt_date(today())} открыта, остатки перенесены.\n"
+            + (analytics.ledger_block(rows) if rows else "Остатки нулевые."))
+    await _send(await _recipients((Role.ADMIN,)), text + "\nЕсли в кассе другая сумма, исправьте остаток.",
+                kb([[("✍️ Исправить остаток", "corr:start")]]))
+    await _send(await _recipients((Role.OPERATOR,)), text + "\nЕсли в кассе другая сумма, скажите администратору.")
+    return True
+
+
 async def remind_open(repeat: bool = False) -> None:
+    """Автооткрытие; если оно выключено или невозможно — напоминание открыть кассу вручную."""
+    if await auto_open_cash():
+        return
     async with session_scope() as s:
         cd = await get_cash_day(s, today())
         if cd is not None:
@@ -182,6 +208,7 @@ async def reschedule() -> None:
     _scheduler.add_job(remind_recurring, CronTrigger(hour=open_t.hour, minute=open_t.minute, timezone=tz),
                        id="recurring")
     _scheduler.add_job(update_rate, "date", run_date=now() + timedelta(seconds=20), id="rate_start")
+    _scheduler.add_job(auto_open_cash, "date", run_date=now() + timedelta(seconds=15), id="open_start")
     _scheduler.add_job(weekly_report, CronTrigger(day_of_week="sun", hour=weekly_t.hour, minute=weekly_t.minute,
                                                   timezone=tz), id="weekly")
     _scheduler.add_job(remind_client_debts, CronTrigger(hour=open_t.hour, minute=open_t.minute, timezone=tz),
@@ -197,7 +224,7 @@ async def reschedule() -> None:
 
 
 JOB_TITLES = {
-    "open": "напоминание об открытии кассы", "open_repeat": "повторное напоминание об открытии кассы",
+    "open": "открытие кассы", "open_start": "открытие кассы", "open_repeat": "повторное напоминание об открытии кассы",
     "close": "напоминание о закрытии дня", "rate": "обновление курса ЦБ", "rate_start": "обновление курса ЦБ",
     "recurring": "напоминание о регулярных платежах", "weekly": "недельный отчёт",
     "client_debts": "напоминание о долгах клиентов", "backup": "резервное копирование",

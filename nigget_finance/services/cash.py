@@ -50,11 +50,12 @@ async def opening_diffs(session: AsyncSession, day: date, entered: dict[int, Dec
 async def open_day(
     session: AsyncSession,
     day: date,
-    user: User,
+    user: User | None,
     entered: dict[int, Decimal] | None = None,
     reason: str | None = None,
 ) -> CashDay:
-    """Открывает кассу. entered=None — перенос остатков предыдущего дня."""
+    """Открывает кассу. entered=None — перенос остатков предыдущего дня. user=None — открыл сам бот."""
+    user_id = user.id if user else None
     cd = await get_cash_day(session, day)
     if cd is not None:
         raise TxError("Касса на этот день уже открыта." if cd.status == "open" else "Этот день уже закрыт.")
@@ -78,19 +79,34 @@ async def open_day(
         row.expected_opening = exp
         row.is_manual = manual
         row.reason = (reason or ("Начальный остаток" if first_time and manual else None))
-        row.author_id = user.id
+        row.author_id = user_id
         rows.append(row)
-    cd = CashDay(day=day, status="open", carried_over=not entered, opened_at=now(), opened_by_id=user.id)
+    cd = CashDay(day=day, status="open", carried_over=not entered, opened_at=now(), opened_by_id=user_id)
     session.add(cd)
     await session.flush()
     await audit.log(
-        session, user.id, "open_day", "cash_day", cd.id,
+        session, user_id, "open_day", "cash_day", cd.id,
         after={"day": day, "carried_over": not entered,
                "balances": {r.account_id: {"opening": r.opening_balance, "expected": r.expected_opening} for r in rows}},
         reason=reason,
     )
     await ledger.recalculate_from(session, day)
     return cd
+
+
+AUTO_OPEN = "auto_open_cash"  # настройка: «1» — касса открывается сама утром (по умолчанию), «0» — вручную
+
+
+async def auto_open(session: AsyncSession, day: date) -> CashDay | None:
+    """Открывает день переносом остатков. None — открывать нечего: день уже открыт или закрыт, автооткрытие
+    выключено, либо это первый день учёта (начальные остатки человек вводит сам)."""
+    from . import settings
+
+    if await settings.get(session, AUTO_OPEN, "1") != "1" or await get_cash_day(session, day) is not None:
+        return None
+    if not await has_history(session, day):
+        return None
+    return await open_day(session, day, None, None, reason="Касса открыта автоматически")
 
 
 async def ensure_open(session: AsyncSession, day: date, user: User) -> CashDay:
