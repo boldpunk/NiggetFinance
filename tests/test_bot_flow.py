@@ -1063,3 +1063,67 @@ async def test_app_button_and_menu(session, monkeypatch):
     assert t.session.calls[-1].menu_button.web_app.url == "https://example.org"
     await set_menu_button(t.bot, "")
     assert t.session.calls[-1].menu_button.type == "default"
+
+
+async def test_cash_opens_itself(bot_env, session, accounts, monkeypatch):
+    """Утром бот сам переносит остатки и шлёт одно сообщение; выключается в настройках."""
+    from datetime import datetime, time, timedelta
+
+    from nigget_finance.bot import scheduler
+    from nigget_finance.db.models import CashDay, User
+    from nigget_finance.services import cash
+    from nigget_finance.timeutil import today as _today
+
+    at = {"t": time(9, 0)}
+    monkeypatch.setattr(scheduler, "now", lambda: datetime.combine(_today(), at["t"]))
+    admin, operator = Harness(1), Harness(2)
+    scheduler._bot = admin.bot
+
+    def sent(before):
+        return [c for c in admin.session.calls[before:] if type(c).__name__ == "SendMessage"]
+
+    async def day_row():
+        return await session.scalar(select(CashDay).where(CashDay.day == _today()))
+
+    # учёт ещё не начат: начальные остатки вводит человек — приходит обычное напоминание
+    await scheduler.remind_open()
+    assert await day_row() is None
+    assert "Откройте кассу" in sent(0)[0].text
+
+    me = await session.scalar(select(User).where(User.telegram_id == 1))
+    usd = accounts["Наличные USD"]
+    await cash.open_day(session, _today() - timedelta(days=1), me, {usd.id: Decimal("1500")})
+    await session.commit()
+
+    # выключено — только напоминание; кнопка в настройках включает обратно
+    await admin.send("⚙️ Настройки")
+    await admin.press("set:notify")
+    assert "бот открывает сам" in admin.last_text()
+    await admin.press("set:auto_open")
+    assert "вручную" in admin.last_text()
+    before = len(admin.session.calls)
+    await scheduler.remind_open()
+    assert await day_row() is None and "Откройте кассу" in sent(before)[0].text
+    await operator.press("set:auto_open")  # не администратор — не меняет
+    await admin.press("set:auto_open")
+    assert "бот открывает сам" in admin.last_text()
+
+    # ночью после перезапуска не открывает
+    at["t"] = time(3, 0)
+    assert await scheduler.auto_open_cash() is False
+    at["t"] = time(9, 0)
+    before = len(admin.session.calls)
+    await scheduler.remind_open()
+    cd = await day_row()
+    assert cd.status == "open" and cd.carried_over and cd.opened_by_id is None
+    msgs = sent(before)
+    assert sorted(m.chat_id for m in msgs) == [1, 2]
+    mine = next(m for m in msgs if m.chat_id == 1)
+    assert "остатки перенесены" in mine.text and "1 500 $" in mine.text
+    assert mine.reply_markup.inline_keyboard[0][0].callback_data == "corr:start"
+    assert next(m for m in msgs if m.chat_id == 2).reply_markup is None  # исправляет только администратор
+
+    # повтор через час молчит
+    before = len(admin.session.calls)
+    await scheduler.remind_open(repeat=True)
+    assert not sent(before)
