@@ -25,4 +25,5 @@ COPY . .
 # Mini App и /health
 EXPOSE 8080
 
-CMD ["sh", "-c", "alembic upgrade head && python -m nigget_finance.bot.main"]
+# exec обязателен: иначе сигнал остановки при обновлении получает sh, а бот обрывается и считает это аварией
+CMD ["sh", "-c", "alembic upgrade head && exec python -m nigget_finance.bot.main"]

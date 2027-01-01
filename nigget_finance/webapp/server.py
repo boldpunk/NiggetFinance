@@ -117,7 +117,7 @@ async def start(bot: Bot) -> web.AppRunner | None:
     """Запускает сервер. Если порт занят, бот продолжает работать без приложения."""
     from ..bot import alerts
 
-    runner = web.AppRunner(build_app(bot), access_log=None)
+    runner = web.AppRunner(build_app(bot), access_log=None, shutdown_timeout=3)
     await runner.setup()
     port = get_settings().port
     try:

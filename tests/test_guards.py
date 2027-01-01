@@ -28,3 +28,9 @@ def test_every_awaited_input_has_handler():
                 handled.add(node.args[0].value)
     photo_only = {"attach_file"}  # ждём фото — его принимает обработчик фото, а не текста
     assert expected - photo_only <= handled, f"нет обработчика для: {expected - photo_only - handled}"
+
+
+def test_bot_gets_stop_signal_in_docker():
+    """Без exec сигнал остановки получает sh: бот обрывается, а после обновления владельцу приходит ложное «Сбой в боте»."""
+    cmd = next(ln for ln in (ROOT.parent / "Dockerfile").read_text(encoding="utf-8").splitlines() if ln.startswith("CMD"))
+    assert "&& exec python -m nigget_finance.bot.main" in cmd
