@@ -1,6 +1,7 @@
 """Mini App: вход по подписи Telegram, права ролей, запись операций через API."""
 from __future__ import annotations
 
+import io
 import itertools
 import json
 import time
@@ -39,6 +40,7 @@ def init_data(uid: int, token: str = TOKEN, at: float | None = None, **extra: st
 class FakeBot:
     def __init__(self) -> None:
         self.sent: list[tuple[str, int, str]] = []
+        self.stored: dict[str, bytes] = {}
 
     async def send_message(self, chat_id, text, **_):
         self.sent.append(("message", chat_id, text))
@@ -48,6 +50,15 @@ class FakeBot:
 
     async def send_photo(self, chat_id, photo, caption="", **_):
         self.sent.append(("photo", chat_id, caption))
+        if isinstance(photo, str):
+            return None
+        fid = f"file{len(self.stored)}"
+        self.stored[fid] = photo.data
+        return SimpleNamespace(photo=[SimpleNamespace(file_id="small", file_unique_id="s"),
+                                      SimpleNamespace(file_id=fid, file_unique_id="u" + fid)])
+
+    async def download(self, file_id):
+        return io.BytesIO(self.stored[file_id])
 
 
 @pytest_asyncio.fixture
@@ -73,7 +84,14 @@ async def web(session, monkeypatch):
         for t in list(app[TASKS]):
             await t
 
-    yield SimpleNamespace(client=client, call=call, bot=bot, settle=settle)
+    async def upload(path: str, data: bytes, mime: str, uid: int = 1, status: int = 200) -> dict:
+        r = await client.post("/api/" + path, data=data,
+                              headers={"Authorization": "tma " + init_data(uid), "Content-Type": mime})
+        out = await r.json()
+        assert r.status == status, out
+        return out
+
+    yield SimpleNamespace(client=client, call=call, bot=bot, settle=settle, upload=upload)
     await client.close()
     await db_session.get_engine().dispose()
 
@@ -329,3 +347,135 @@ async def test_open_app_button(monkeypatch):
     assert app_kb(to="tx/5").inline_keyboard[0][0].web_app.url == "https://bot.up.railway.app/?to=tx/5"
     monkeypatch.setattr(cfg, "webapp_url", "http://localhost")  # Telegram принимает только https
     assert cfg.app_url == ""
+
+
+# ----------------------------------------------------------------- голос, чеки, переводы
+
+JPEG = b"\xff\xd8\xff\xe0" + b"0" * 2000
+
+
+async def test_voice_fills_form(web, session, monkeypatch):
+    """Голос заполняет форму и ничего не записывает; несколько операций — несколько форм."""
+    from nigget_finance.services import stt
+
+    session.add(Employee(name="Аброр ака"))
+    await session.commit()
+    heard = {"text": "Аброр акага 500$ ойлик бердим"}
+    got = {}
+
+    async def fake(audio, filename="", prompt="", content_type=""):
+        got.update(size=len(audio), name=filename, type=content_type, prompt=prompt)
+        if isinstance(heard["text"], Exception):
+            raise heard["text"]
+        return heard["text"]
+
+    monkeypatch.setattr(stt, "transcribe", fake)
+    wav = b"RIFF" + b"0" * 100_000  # больше общего предела для JSON
+    r = await web.upload("voice", wav, "audio/wav")
+    assert got["size"] == len(wav) and got["name"] == "voice.wav" and "Аброр ака" in got["prompt"]
+    assert r["text"] == heard["text"] and len(r["forms"]) == 1
+    f = r["forms"][0]
+    assert f["person"]["name"] == "Аброр ака" and Decimal(f["items"][0]["amount"]) == 500 and f["items"][0]["currency"] == "USD"
+    assert await count(session) == 0
+
+    heard["text"] = "Охунга 500 доллар бердим, яна Aluframe га 300 доллар"
+    r = await web.upload("voice", wav, "audio/webm;codecs=opus")
+    assert got["type"] == "audio/webm" and [Decimal(f["items"][0]["amount"]) for f in r["forms"]] == [500, 300]
+
+    heard["text"] = stt.STTError("внутренние подробности")
+    err = (await web.upload("voice", wav, "audio/mp4", status=400))["error"]
+    assert "вручную" in err and "подробности" not in err
+    heard["text"] = stt.STTNotConfigured("x")
+    assert "не настроено" in (await web.upload("voice", wav, "audio/mp4", status=400))["error"]
+    assert "формате" in (await web.upload("voice", wav, "text/plain", status=400))["error"]
+    assert "пустая" in (await web.upload("voice", b"1", "audio/wav", status=400))["error"]
+    assert "длинная" in (await web.upload("voice", b"0" * (6 * 1024 * 1024 + 1), "audio/wav", status=400))["error"]
+    assert "просмотра" in (await web.upload("voice", wav, "audio/wav", uid=3, status=400))["error"]
+
+
+async def test_receipt_and_photos(web, session, form, monkeypatch):
+    """Чек заполняет форму; фото уходит автору в чат, а в приложении открывается через сервер."""
+    from nigget_finance.services import receipts
+
+    result = {"r": receipts.Receipt(Decimal(450000), "UZS", "Korzinka", "продукты", today() - timedelta(days=2))}
+
+    async def fake(image, mime="image/jpeg"):
+        assert mime == "image/jpeg"
+        return result["r"]
+
+    monkeypatch.setattr(receipts, "read", fake)
+    r = await web.upload("receipt", JPEG, "image/jpeg")
+    item = r["form"]["items"][0]
+    assert Decimal(item["amount"]) == 450000 and item["currency"] == "UZS"
+    assert r["form"]["note"] == "продукты, Korzinka"
+    assert r["date"] == (today() - timedelta(days=2)).isoformat()
+    result["r"] = None
+    assert (await web.upload("receipt", JPEG, "image/jpeg"))["form"] is None
+    assert "не фото" in (await web.upload("receipt", b"<html>", "image/jpeg", status=400))["error"]
+    assert await count(session) == 0
+
+    tx = (await web.call("tx", form()))["id"]
+    assert (await web.upload(f"tx/{tx}/photo", JPEG, "image/jpeg"))["files"] == 1
+    kind, chat, caption = web.bot.sent[-1]
+    assert (kind, chat) == ("photo", 1) and f"/op_{tx}" in caption
+    card = await web.call(f"tx/{tx}")
+    assert card["files"] == 1 and card["history"][-1]["action"] == "Приложил фото"
+    resp = await web.client.get(f"/api/tx/{tx}/photo/{card['photos'][0]}", headers={"Authorization": "tma " + init_data(3)})
+    assert resp.status == 200 and resp.content_type == "image/jpeg" and await resp.read() == JPEG
+    assert (await web.client.get(f"/api/tx/{tx}/photo/{card['photos'][0]}")).status == 401  # без подписи фото не отдаём
+    await web.call(f"tx/{tx}/photo/999", status=400)
+    # чужая операция по этому номеру фото не открывается
+    other = (await web.call("tx", form(person={"kind": "employee", "name": "Жасур"})))["id"]
+    await web.call(f"tx/{other}/photo/{card['photos'][0]}", status=400)
+    assert "просмотра" in (await web.upload(f"tx/{tx}/photo", JPEG, "image/jpeg", uid=3, status=400))["error"]
+    await web.call(f"tx/{tx}/cancel", {"reason": "тест"})
+    assert "отменена" in (await web.upload(f"tx/{tx}/photo", JPEG, "image/jpeg", status=400))["error"]
+
+
+async def test_exchange(web, session, accounts, admin):
+    """Обмен валюты: остатки в обеих валютах сходятся, опечатка в курсе не проходит молча."""
+    usd, uzs = (next(a for a in accounts.values() if a.currency == c and a.is_default) for c in ("USD", "UZS"))
+    usd_id, uzs_id = usd.id, uzs.id
+    await cash.open_day(session, today(), admin, {usd_id: Decimal(1000), uzs_id: Decimal(0)})
+    from nigget_finance.db.models import ExchangeRate
+
+    session.add(ExchangeRate(rate=Decimal("12800"), effective_date=today()))
+    await session.commit()
+    start = await web.call("start")
+    assert Decimal(start["rate"]) == 12800
+    assert Decimal(next(a for a in start["accounts"] if a["id"] == usd_id)["balance"]) == 1000
+
+    def body(**patch):
+        return {"key": next(_keys), "type": "transfer", "date": today().isoformat(), "from_id": usd_id, "to_id": uzs_id,
+                "amount": "500", "to_amount": "6400000", "rate": "12800", "note": ""} | patch
+
+    async def balances():
+        return {a["id"]: Decimal(a["balance"]) for a in (await web.call("start"))["accounts"]}
+
+    w = (await web.call("tx", body(rate="1280")))["warnings"]
+    assert len(w) == 2 and "640 000" in w[0].replace("\u00a0", " ") and "отличается от текущего" in w[1]
+    assert any("минус" in x for x in (await web.call("tx", body(amount="2000", to_amount="25600000")))["warnings"])
+    assert await count(session) == 0
+    tx = (await web.call("tx", body()))["id"]
+    b = await balances()
+    assert b[usd_id] == 500 and b[uzs_id] == 6_400_000
+    home = await web.call("home")  # обмен — не доход и не расход
+    assert all(Decimal(x["income"]) == 0 and Decimal(x["expense"]) == 0 for x in home["balances"])
+
+    # правка: получили меньше, чем по курсу, но в пределах процента
+    card = await web.call(f"tx/{tx}")
+    await web.call("tx", body(id=tx, version=card["version"], to_amount="6380000", note="обменник"))
+    assert (await balances())[uzs_id] == 6_380_000
+    card = await web.call(f"tx/{tx}")
+    assert card["note"] == "обменник" and card["can_edit"]
+    # обратно: сумы в доллары
+    await web.call("tx", body(from_id=uzs_id, to_id=usd_id, amount="1280000", to_amount="100"))
+    b = await balances()
+    assert b[usd_id] == 600 and b[uzs_id] == 5_100_000
+
+    for bad, text in ((dict(to_id=usd_id), "разных"), (dict(rate="0"), "курс"), (dict(to_amount=None), "сумму"),
+                      (dict(to_id=9999), "Счёт"), (dict(amount="0"), "больше нуля"), (dict(rate="99999999"), "курс")):
+        assert text in (await web.call("tx", body(**bad), status=400))["error"], bad
+    assert "нельзя превратить" in (await web.call("tx", body(id=tx, version=card["version"], type="expense"), status=400))["error"]
+    assert "просмотра" in (await web.call("tx", body(), uid=3, status=400))["error"]
+    assert await count(session) == 2
