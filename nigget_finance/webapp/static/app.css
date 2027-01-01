@@ -135,6 +135,22 @@ select.input{background-image:linear-gradient(45deg,transparent 50%,currentColor
 .found small{color:var(--muted);font-size:13px;flex:none}
 .x{width:44px;height:44px;display:grid;place-items:center;flex:none;color:var(--muted)}
 
+.unit{display:grid;place-items:center;flex:none;width:56px;color:var(--muted);border:1px solid var(--rule);border-radius:4px;background:var(--sunken)}
+.label.split{display:flex!important;justify-content:space-between;align-items:center;margin-bottom:0!important}
+.label.split svg{width:20px;height:20px;margin-right:6px}
+.quick{display:flex;gap:8px;margin-top:16px}.quick .btn{flex:1 1 0;gap:8px;padding:0 8px}.quick svg{width:20px;height:20px;color:var(--brand)}
+.rec{display:flex;align-items:center;gap:10px;margin-top:16px;min-height:52px;padding:4px 12px;border:1px solid var(--rule-strong);border-radius:4px;background:var(--surface)}
+.rec .link{margin-left:auto;flex:none}
+.rec .dot{width:10px;height:10px;border-radius:50%;background:var(--debit);flex:none;animation:pulse .8s ease-in-out infinite alternate}
+.thumbs{display:flex;flex-wrap:wrap;gap:8px}
+.thumb{position:relative;width:84px;height:84px;border:1px solid var(--rule);border-radius:4px;overflow:hidden;background:var(--sunken);display:grid;place-items:center;color:var(--muted)}
+.thumb img{width:100%;height:100%;object-fit:cover;display:block}
+.thumb>button{position:absolute;top:0;right:0;width:40px;height:40px;display:grid;place-items:center}
+.thumb>button svg{width:24px;height:24px;padding:4px;border-radius:4px;background:var(--surface);color:var(--ink)}
+.thumb.add{align-content:center;gap:4px;border-style:dashed;border-color:var(--rule-strong);background:none;font-size:12px;line-height:15px;text-align:center}
+.thumb.add svg{width:24px;height:24px}
+.photo img{display:block;width:100%;height:auto;border-radius:4px}
+
 /* график */
 .chart{padding:12px}
 .chart svg{display:block;width:100%;height:150px;stroke:none;overflow:visible}

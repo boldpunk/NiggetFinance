@@ -1,5 +1,5 @@
 // Экраны: касса, операции, объекты, отчёты. Каждый экран — функция (root, data, ctx).
-import { h, icon, seg, money, minus, plus, signed, pairs, isZero, isNeg, abs, num, niceDay, longDate, dayMonth, weekday, shortDate, SIGN } from "./core.js";
+import { h, icon, seg, photoUrl, money, minus, plus, signed, pairs, isZero, isNeg, abs, num, niceDay, longDate, dayMonth, weekday, shortDate, SIGN } from "./core.js";
 
 const CUR = { USD: "Доллары", UZS: "Сумы" };
 const curName = c => h("span.cur", { class: c, style: "display:inline-flex;align-items:center;gap:8px" }, h("span.tag"), CUR[c]);
@@ -91,12 +91,18 @@ export function txView(root, t, ctx) {
   const row = (l, v) => v && h("div.line", null, h("span.muted", null, l), h("span", { style: "text-align:right;overflow-wrap:anywhere" }, v));
   root.append(h("div.sheet", null, items), h("div.sheet", null,
     t.type !== "transfer" && row(t.type === "income" ? "Откуда" : "Кому", t.who), t.category !== t.who && row("Категория", t.category), row("Объект", t.object),
-    row("Примечание", t.note), row("Курс", t.rate && num(t.rate)), t.raw && row("Как написали", t.raw)));
-  if (t.files) root.append(h("button.link", { onclick: () => ctx.act(`tx/${t.id}/files`, {}, "Фото отправлено в чат с ботом", false, true) }, `Прислать фото чека в чат (${t.files})`));
+    row("Примечание", t.note), row("Курс", t.rate && num(t.rate)), t.raw && t.type !== "transfer" && row("Как написали", t.raw)));
+  const write = ctx.start.me.write && t.status === "active";
+  if (t.photos.length || write) root.append(h("div.thumbs", { style: "margin-top:12px" }, t.photos.map((id, n) => {
+    const path = `tx/${t.id}/photo/${id}`, b = h("button.thumb", { "aria-label": `Открыть фото ${n + 1}`, onclick: () => ctx.open("photo", path) });
+    photoUrl(path).then(src => b.append(h("img", { src, alt: "" }))).catch(() => b.append(icon("warn")));
+    return b;
+  }), write && h("button.thumb.add", { onclick: () => ctx.addPhoto(t) }, icon("camera"), "Добавить фото")));
+  if (t.files) root.append(h("button.link", { onclick: () => ctx.act(`tx/${t.id}/files`, {}, "Файлы отправлены в чат с ботом", false, true) }, `Прислать файлы в чат (${t.files})`));
   if (ctx.start.me.write) {
     const active = t.status === "active", box = h("div.btns");
-    if (t.can_edit && t.type !== "transfer") box.append(h("button.btn", { onclick: () => ctx.edit(t) }, "Изменить"));
-    if (t.type !== "transfer") box.append(h("button.btn", { onclick: () => ctx.repeat(t) }, "Повторить"));
+    if (t.can_edit) box.append(h("button.btn", { onclick: () => ctx.edit(t) }, "Изменить"));
+    box.append(h("button.btn", { onclick: () => ctx.repeat(t) }, "Повторить"));
     if (t.can_edit) box.append(h("button.btn.danger", { onclick: e => {
       if (t.undo) return ctx.act(`tx/${t.id}/cancel`, {}, `Операция #${t.id} отменена`, true);
       e.currentTarget.hidden = true; form.hidden = false; reason.focus();

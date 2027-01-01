@@ -44,12 +44,13 @@ def _ssl_context() -> ssl.SSLContext | bool:
     return True
 
 
-async def transcribe(audio: bytes, filename: str = "voice.ogg", prompt: str = "") -> str:
+async def transcribe(audio: bytes, filename: str = "voice.ogg", prompt: str = "",
+                     content_type: str = "audio/ogg") -> str:
     cfg = get_settings()
     # Ключ может подставлять прокси окружения (секрет не хранится в коде) — тогда здесь заглушка.
     key = cfg.openai_api_key or "sk-injected-by-proxy"
     form = aiohttp.FormData()
-    form.add_field("file", audio, filename=filename, content_type="audio/ogg")
+    form.add_field("file", audio, filename=filename, content_type=content_type)
     form.add_field("model", cfg.stt_model)
     form.add_field("response_format", "json")
     if prompt:

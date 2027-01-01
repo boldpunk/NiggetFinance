@@ -14,7 +14,7 @@ from ..config import get_settings
 from ..db.models import User
 from ..db.session import session_scope
 from ..services.transactions import TxError
-from . import api
+from . import api, media
 from .auth import AuthError, telegram_id
 from .keys import BOT, SESSION, TASKS, USER
 
@@ -23,7 +23,7 @@ STATIC = Path(__file__).parent / "static"
 
 # скрипт Telegram — единственный внешний ресурс; встраивать страницу может только Telegram
 CSP = ("default-src 'none'; script-src 'self' https://telegram.org; style-src 'self' 'unsafe-inline'; "
-       "font-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; "
+       "font-src 'self'; img-src 'self' data: blob:; connect-src 'self'; base-uri 'none'; form-action 'none'; "
        "frame-ancestors https://web.telegram.org https://*.telegram.org")
 
 Handler = Callable[[web.Request], Awaitable[web.StreamResponse]]
@@ -103,6 +103,7 @@ def build_app(bot: Bot | None) -> web.Application:
     app.router.add_get("/", index)
     app.router.add_get("/health", health)
     app.add_routes(api.routes)
+    app.add_routes(media.routes)
     app.router.add_static("/static/", STATIC, append_version=False)
 
     async def finish(a: web.Application) -> None:

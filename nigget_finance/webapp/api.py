@@ -33,7 +33,7 @@ from ..db.models import (
     WorkObject,
 )
 from ..db.session import session_scope
-from ..money import ZERO, fmt_money
+from ..money import ZERO, fmt_money, fmt_number, q
 from ..services import advances, analytics, cash, debts, exports, forecast, ledger, objects, payroll
 from ..services.analytics import Period
 from ..services.draft import DraftAmount, TxDraft
@@ -235,6 +235,8 @@ async def _frequent(session: AsyncSession, limit: int = 8) -> list[dict[str, Any
 async def get_start(request: web.Request) -> web.Response:
     session, user = _ctx(request)
     d = await load_directory(session)
+    balances = await ledger.latest_balances(session, today())
+    rate = await ledger.current_rate(session)
     recent_objects = (await session.scalars(
         select(WorkObject.name).join(Transaction, Transaction.object_id == WorkObject.id)
         .where(WorkObject.status == "active", Transaction.status == TxStatus.ACTIVE)
@@ -245,7 +247,9 @@ async def get_start(request: web.Request) -> web.Response:
         "people": [{"kind": k, "id": p.id, "name": p.name} for k in KIND_LABEL for p in d.people(k)],
         "categories": [{"id": c.id, "group": c.group, "name": c.name} for c in d.categories
                        if c.group in ("other", "income")],
-        "accounts": [{"id": a.id, "name": a.name, "currency": a.currency, "default": a.is_default} for a in d.accounts],
+        "accounts": [{"id": a.id, "name": a.name, "currency": a.currency, "default": a.is_default,
+                      "balance": str(balances.get(a.id, ZERO))} for a in d.accounts],
+        "rate": str(rate.rate) if rate else None,
         "objects": sorted(d.objects, key=str.lower), "recent_objects": list(recent_objects),
         "frequent": await _frequent(session),
         "periods": [{"code": c, "name": n} for c, n in analytics.PERIODS],
@@ -352,7 +356,7 @@ async def get_list(request: web.Request) -> web.Response:
 
 
 ACTION = {"create": "Записал", "create_backdated": "Записал задним числом", "update": "Изменил", "cancel": "Отменил",
-          "link_accrual": "Зачёл в долг"}
+          "link_accrual": "Зачёл в долг", "attach_file": "Приложил фото"}
 
 
 async def _get_tx(session: AsyncSession, request: web.Request) -> Transaction:
@@ -379,6 +383,7 @@ async def get_one(request: web.Request) -> web.Response:
         "can_edit": ok and active, "why": "" if ok else why, "undo": ok and active and _can_undo(tx, user),
         "version": tx.version, "raw": tx.raw_text or "", "category_id": tx.category_id,
         "person": {"kind": kind, "id": getattr(tx, PERSON_FIELD[kind]), "name": tx.counterparty} if kind else None,
+        "photos": [f.id for f in tx.files if f.kind == "photo"],
         "accrual_id": tx.accrual_id, "rate": str(tx.exchange_rate) if tx.exchange_rate else None,
         "history": [{"action": ACTION.get(a.action, a.action), "who": a.user.display if a.user else "—",
                      "at": fmt_dt(a.created_at), "reason": a.reason or ""} for a in history],
@@ -415,8 +420,6 @@ async def _draft(session: AsyncSession, user: User, body: dict[str, Any]) -> tup
         ok, why = await can_edit(session, user, tx)
         if not ok:
             raise BadRequest(why)
-        if tx.type == TxType.TRANSFER:
-            raise BadRequest("Перевод меняется в чате с ботом.")
         if tx.version != body.get("version"):
             raise BadRequest("Операцию уже изменил кто-то другой. Откройте её заново.")
         d = draft_from_tx(tx)
@@ -424,8 +427,10 @@ async def _draft(session: AsyncSession, user: User, body: dict[str, Any]) -> tup
         d = TxDraft(raw_text=_str(body.get("raw"), 1000))
 
     d.type = body.get("type")
-    if d.type not in (TxType.EXPENSE, TxType.INCOME):
-        raise BadRequest("Выберите: расход или приход.")
+    if d.type not in (TxType.EXPENSE, TxType.INCOME, TxType.TRANSFER):
+        raise BadRequest("Выберите: расход, приход или перевод.")
+    if tx is not None and (tx.type == TxType.TRANSFER) != (d.type == TxType.TRANSFER):
+        raise BadRequest("Перевод нельзя превратить в расход или приход. Отмените операцию и запишите новую.")
 
     d.op_date = _date(body.get("date"))
     if d.op_date > today():
@@ -433,6 +438,10 @@ async def _draft(session: AsyncSession, user: User, body: dict[str, Any]) -> tup
     if d.op_date.year < 2000:
         raise BadRequest("Проверьте дату.")
     d.is_backdated = d.op_date < today()
+
+    if d.type == TxType.TRANSFER:
+        await _set_transfer(session, d, tx, body)
+        return d, tx
 
     # суммы и счета
     raw_items = body.get("items")
@@ -468,6 +477,54 @@ async def _draft(session: AsyncSession, user: User, body: dict[str, Any]) -> tup
         if accrual is not None and all(a.currency != accrual.currency for a in d.amounts):
             raise BadRequest("Долг в другой валюте: зачесть эту оплату нельзя.")
     return d, tx
+
+
+def _by_rate(amount: Decimal, src_currency: str, rate: Decimal) -> Decimal:
+    return q(amount * rate) if src_currency == "USD" else q(amount / rate)
+
+
+async def _set_transfer(session: AsyncSession, d: TxDraft, tx: Transaction | None, body: dict[str, Any]) -> None:
+    """Перевод между счетами или обмен валюты: сколько отдали, сколько получили и по какому курсу."""
+    directory = await load_directory(session)
+    allowed = {a.id: a for a in directory.accounts}
+    if tx is not None:  # выдача под отчёт тоже перевод: её счёт не в общем списке
+        allowed |= {i.account_id: i.account for i in tx.items}
+    src = allowed.get(_int(body.get("from_id"), "счёт списания"))
+    dst = allowed.get(_int(body.get("to_id"), "счёт зачисления"))
+    if src is None or dst is None:
+        raise BadRequest("Счёт не найден или закрыт.")
+    if src.id == dst.id:
+        raise BadRequest("Выберите два разных счёта.")
+    amount = _amount(body.get("amount"))
+    if src.currency == dst.currency:
+        d.to_amount, d.exchange_rate = amount, None
+    else:
+        d.to_amount, d.exchange_rate = _amount(body.get("to_amount")), _amount(body.get("rate"))
+        if not 0 < d.exchange_rate < 10**7:
+            raise BadRequest("Проверьте курс: сколько сум за 1 $.")
+    if amount <= 0 or d.to_amount <= 0:
+        raise BadRequest("Сумма должна быть больше нуля.")
+    d.from_account_id, d.to_account_id = src.id, dst.id
+    d.amounts = [DraftAmount(amount, src.currency, src.id)]
+    d.note = _str(body.get("note"), 1000)
+    if tx is None:
+        d.raw_text = f"Перевод {src.name} → {dst.name}"
+
+
+async def _rate_warnings(session: AsyncSession, d: TxDraft) -> list[str]:
+    """Опечатки в обмене: сумма не сходится с курсом, курс далёк от текущего."""
+    if d.type != TxType.TRANSFER or not d.exchange_rate or d.to_amount is None:
+        return []
+    out, a = [], d.amounts[0]
+    other = "UZS" if a.currency == "USD" else "USD"
+    expected = _by_rate(a.amount, a.currency or "USD", d.exchange_rate)
+    if abs(expected - d.to_amount) > max(expected / 100, Decimal("0.01")):
+        out.append(f"По курсу {fmt_number(d.exchange_rate)} должно получиться {fmt_money(expected, other)}, "
+                   f"а указано {fmt_money(d.to_amount, other)}.")
+    now_rate = await ledger.current_rate(session, d.op_date)
+    if now_rate and abs(d.exchange_rate - now_rate.rate) > now_rate.rate / 10:
+        out.append(f"Курс {fmt_number(d.exchange_rate)} сильно отличается от текущего: {fmt_number(now_rate.rate)}.")
+    return out
 
 
 async def _set_who(session: AsyncSession, d: TxDraft, tx: Transaction | None, body: dict[str, Any]) -> None:
@@ -506,6 +563,7 @@ async def _set_who(session: AsyncSession, d: TxDraft, tx: Transaction | None, bo
 async def _warnings(session: AsyncSession, d: TxDraft) -> list[str]:
     out = [f"Остаток «{w.account.name}» уйдёт в минус: {fmt_money(w.balance_after, w.account.currency)}."
            for w in await check_negative(session, d)]
+    out += await _rate_warnings(session, d)
     for t in (await find_duplicates(session, d))[:3]:
         out.append(f"Похожая операция за этот день уже есть: #{t.id}.")
     day = d.op_date or today()

@@ -1,7 +1,7 @@
 // Навигация: вкладки, стопка открытых экранов, форма записи.
-import { api, h, icon, seg, initTheme, haptic, backButton, setAction, guardClose } from "./core.js";
+import { api, h, icon, seg, initTheme, haptic, backButton, setAction, guardClose, pickPhoto, shrink, photoUrl } from "./core.js";
 import * as S from "./screens.js";
-import { renderForm, blank, isDirty } from "./form.js";
+import { renderForm, blank, isDirty, parsed, trim } from "./form.js";
 
 initTheme();
 const root = document.getElementById("screen"), tabs = document.getElementById("tabs"), toastBox = document.getElementById("toast");
@@ -51,13 +51,24 @@ const ctx = {
     try { await api(path, body); haptic.ok(); if (!quiet) { cache.clear(); back ? pop() : show(); } toast(message); refreshStart(); }
     catch (e) { haptic.fail(); fail(e); } finally { ctx.busy = false; }
   },
+  async addPhoto(t) {
+    const file = await pickPhoto();
+    toast("Загружаю фото…");
+    try { await api(`tx/${t.id}/photo`, await shrink(file)); haptic.ok(); cache.clear(); if (stack.at(-1)?.name !== "form") show(); toast("Фото приложено к операции"); }
+    catch (e) { haptic.fail(); fail(e); }
+  },
   sendReport: f => ctx.act(`report/send?format=${f}&${period("r")}`, {}, "Готовлю файл, он придёт в чат с ботом", false, true),
   redraw: () => show(true), reload: () => show(),
 };
-const fromTx = (t, extra) => ({
+const fromTx = (t, extra) => t.type === "transfer" ? transferTx(t, extra) : ({
   type: t.type, person: t.person, category_id: t.person && t.type === "expense" ? (extra.id ? t.category_id : null) : t.category_id, category_name: t.category, object: t.object, note: t.note,
   items: t.items.map(i => ({ amount: i.amount.replace(/\.0+$/, ""), currency: i.currency, account_id: extra.id || start.accounts.some(a => a.id === i.account_id) ? i.account_id : null, account: extra.id ? i.account : undefined })), ...extra,
 });
+function transferTx(t, extra) {
+  const o = t.items.find(i => i.dir === "out"), n = t.items.find(i => i.dir === "in"), ok = i => extra.id || start.accounts.some(a => a.id === i.account_id) ? i.account_id : null;
+  return { type: "transfer", note: t.note, items: [{ amount: trim(o.amount), currency: o.currency, account_id: null }], from_id: ok(o), to_id: ok(n),
+    to_amount: trim(n.amount), rate: t.rate ? trim(t.rate) : "", extra: extra.id ? [o, n].map(i => ({ id: i.account_id, name: i.account, currency: i.currency })) : [], ...extra };
+}
 const refreshStart = () => api("start").then(r => { start = r; }).catch(() => {});
 
 // ---------------------------------------------------------------- загрузка: сразу старое, следом свежее
@@ -151,17 +162,29 @@ const DETAIL = {
   tx: v => load("tx/" + v.id, into(S.txView, root, v.back)),
   object: v => load("objects/" + v.id, into(S.objectView, root, v.back)),
   close: v => load("home", into(S.closeDay, root, v.back)),
+  photo(v) {
+    seq++;
+    const box = h("div.photo", { role: "status" }, h("p.muted", null, "Загружаю фото…"));
+    root.replaceChildren(box); v.back?.();
+    photoUrl(v.id).then(src => box.replaceChildren(h("img", { src, alt: "Фото к операции" }))).catch(e => failure(e, () => show()));
+  },
   form(v) {
     seq++;
     const box = h("div.enter");
     root.replaceChildren(h("div.head", null, h("h1", null, v.form.id ? `Операция #${v.form.id}` : "Новая операция"),
       v.form.id == null && isDirty(v.form) && h("button.link", { onclick: () => { v.form = draft = blank(start); guardClose(false); show(); } }, "Очистить")), box);
     v.back?.();
-    renderForm(box, v.form, { start, fail, hush: () => toastBox.replaceChildren(), done(r, text) {
-      draft = null; cache.clear(); stack.pop(); refreshStart();
+    renderForm(box, v.form, { start, fail, hush: () => toastBox.replaceChildren(), done(r, text, lost) {
+      if (draft === v.form) draft = null;
+      cache.clear(); refreshStart();
+      if (stack.at(-1) !== v) return toast((lost ? "Записано без фото: " : "Записано: ") + text);  // пока записывали, открыли другой экран
+      stack.pop();
+      if (lost) { push({ name: "tx", id: r.id }); return toast("Операция записана, но фото не загрузилось. Добавьте его ещё раз."); }
       if (v.form.id != null) { show(); return toast("Сохранено: " + text); }
       if (!r.created) { push({ name: "tx", id: r.id }); return toast("Эта операция уже была записана"); }
-      show(); scrollTo(0, 0);
+      const [next, ...queue] = v.form.queue;
+      if (next) ctx.compose({ ...parsed(next), type: next.type || "expense", part: [v.form.part[0] + 1, v.form.part[1]], queue });
+      else { show(); scrollTo(0, 0); }
       toast("Записано: " + text, "Отменить", () => ctx.act(`tx/${r.id}/cancel`, {}, `Операция #${r.id} отменена`));
     } });
   },
